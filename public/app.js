@@ -38,6 +38,7 @@ const ui = {
   jump: $('jump'), composer: $('composer'), attachList: $('attach-list'), input: $('input'),
   attachBtn: $('attach-btn'), fileInput: $('file-input'), composerModel: $('composer-model'), send: $('send'),
   stop: $('stop'), composerError: $('composer-error'), modelPop: $('model-pop'), modelList: $('model-list'),
+  runtimeBox: $('runtime-box'), runtimeList: $('runtime-list'), runtimeNote: $('runtime-note'),
   modelMore: $('model-more'), modelListMore: $('model-list-more'), modelRefresh: $('model-refresh'),
   effortSeg: $('effort-seg'), effortHint: $('effort-hint'), modelTiming: $('model-timing'), menuPop: $('menu-pop'),
   popScrim: $('pop-scrim'), renameDialog: $('rename-dialog'), renameForm: $('rename-form'), renameInput: $('rename-input'),
@@ -50,9 +51,9 @@ const ui = {
   askMode: $('ask-mode'),
 };
 
-const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
+const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra' };
 const EFFORT_HINT = {
-  low: '最快，适合简单问题', medium: '速度与质量平衡', high: '更深入的推理', xhigh: '更长时间思考', max: '最充分的推理，最慢',
+  low: '最快，适合简单问题', medium: '速度与质量平衡', high: '更深入的推理', xhigh: '更长时间思考', max: '最充分的推理，最慢', ultra: '更高推理预算，可能自动委派子任务',
 };
 // Aliases track the newest model of a family; pinned versions go under "更多版本".
 const PRIMARY = new Set(['default', 'opus', 'sonnet', 'fable', 'haiku']);
@@ -97,7 +98,9 @@ const state = {
   sending: false,
   models: [],
   prefs: { model: 'default', effort: null },
-  draftSel: null, // selection for a chat that does not exist yet
+  draftSel: null, // selection for a chat that does not exist yet: { runtime, model, effort }
+  runtimes: [], // [{ id, provider, account, name, detail, available, message, features, defaultModel, models }]
+  defaultRuntime: null, // the runtime new chats start on
   attachments: [], // { key, file, status, id, name, type, size, image, url, error }
   editing: null, // user message id being edited
   stick: true,
@@ -267,28 +270,57 @@ async function showApp() {
 
 /* ================= models ================= */
 
+function applyModels(data) {
+  state.models = data.models || [];
+  state.prefs = data.prefs || state.prefs;
+  state.runtimes = data.runtimes || [];
+  state.defaultRuntime = data.defaultRuntime || state.runtimes[0]?.id || null;
+}
+
 async function loadModels() {
   try {
-    const data = await api('/api/models');
-    state.models = data.models || [];
-    state.prefs = data.prefs || state.prefs;
+    applyModels(await api('/api/models'));
   } catch (err) {
     if (err.status !== 401) showBanner(`无法读取模型列表：${err.message}`, 'error');
   }
   updateModelChrome();
 }
 
-const findModel = (value) => state.models.find((m) => m.value === value) || null;
-const modelByResolved = (id) => state.models.find((m) => m.resolvedModel === id && !PRIMARY.has(m.value))
-  || state.models.find((m) => m.resolvedModel === id) || null;
+/* Every chat runs on its own runtime (service + account, see src/runtimes.js). */
+const runtimeIdOf = (st) => (st?.provider ? (st.provider === 'claude' && st.account ? `claude:${st.account}` : st.provider) : null);
+const runtimeInfo = (id) => state.runtimes.find((r) => r.id === id) || null;
+/** The runtime the next reply in the open chat (or the draft) will use. */
+function currentRuntime() {
+  const id = state.conv ? runtimeIdOf(state.conv.settings) : state.draftSel?.runtime;
+  return runtimeInfo(id) ? id : (runtimeInfo(state.defaultRuntime) ? state.defaultRuntime : state.runtimes[0]?.id || null);
+}
+const modelsOf = (id = currentRuntime()) => runtimeInfo(id)?.models || state.models;
+/** Short label for the top bar: the service, or the account when there are several Claude ones. */
+function runtimeShort(id) {
+  const r = runtimeInfo(id);
+  if (!r) return '';
+  if (r.provider !== 'claude') return r.name.split('·')[0].trim();
+  return state.runtimes.filter((x) => x.provider === 'claude').length > 1 ? r.name.replace(/^Claude\s*·\s*/, '') : 'Claude';
+}
+
+const findModel = (value, rt = currentRuntime()) => modelsOf(rt).find((m) => m.value === value)
+  || state.runtimes.flatMap((r) => r.models).find((m) => m.value === value) || null;
+const modelByResolved = (id) => {
+  const all = [...modelsOf(), ...state.runtimes.flatMap((r) => r.models)];
+  return all.find((m) => m.resolvedModel === id && !PRIMARY.has(m.value)) || all.find((m) => m.resolvedModel === id) || null;
+};
 
 /** The selection the next reply will use. */
 function currentSel() {
-  const base = state.conv?.settings?.model ? state.conv.settings : (state.draftSel || state.prefs);
-  const m = findModel(base.model) || findModel('default') || state.models[0] || null;
+  const runtime = currentRuntime();
+  const rt = runtimeInfo(runtime);
+  const list = modelsOf(runtime);
+  const own = (m) => (m && list.includes(m) ? m : null);
+  const base = state.conv?.settings?.model ? state.conv.settings : (state.draftSel || (runtime === state.defaultRuntime ? state.prefs : rt?.defaultModel) || {});
+  const m = own(findModel(base.model, runtime)) || own(findModel(rt?.defaultModel?.model, runtime)) || own(findModel('default', runtime)) || list[0] || null;
   let effort = base.effort || null;
   if (m && effort && !m.efforts.includes(effort)) effort = null;
-  return { model: m?.value || null, effort, info: m };
+  return { runtime, model: m?.value || null, effort, info: m, rt };
 }
 
 function effortText(sel) {
@@ -298,11 +330,12 @@ function effortText(sel) {
 
 function updateModelChrome() {
   const sel = currentSel();
-  const name = sel.info ? (sel.info.value === 'default' ? `默认 · ${sel.info.description.split('·')[0].trim()}` : sel.info.displayName) : '模型不可用';
+  const model = sel.info ? (sel.info.value === 'default' ? `默认 · ${sel.info.description.split('·')[0].trim()}` : sel.info.displayName) : '模型不可用';
+  const name = state.runtimes.length > 1 && sel.runtime ? `${runtimeShort(sel.runtime)} · ${model}` : model;
   ui.modelBtnName.textContent = name;
   ui.modelBtnEffort.textContent = sel.effort ? EFFORT_LABEL[sel.effort] : '';
   ui.modelBtn.setAttribute('aria-label', `模型：${name}${sel.effort ? `，推理强度 ${EFFORT_LABEL[sel.effort]}` : ''}。点击更换`);
-  ui.composerModel.textContent = sel.info ? `${sel.info.value === 'default' ? '默认模型' : sel.info.displayName} · ${effortText(sel) || '—'}` : '';
+  ui.composerModel.textContent = sel.info ? `${state.runtimes.length > 1 ? `${runtimeShort(sel.runtime)} · ` : ''}${sel.info.value === 'default' ? '默认模型' : sel.info.displayName} · ${effortText(sel) || '—'}` : '';
   if (!ui.modelPop.hidden) renderModelPop();
   updatePermChip();
 }
@@ -334,19 +367,41 @@ function renderModelPop() {
     b.append(text, check);
     return b;
   };
-  ui.modelList.replaceChildren(...state.models.filter((m) => PRIMARY.has(m.value)).map(option));
-  const more = state.models.filter((m) => !PRIMARY.has(m.value));
+  ui.runtimeBox.hidden = state.runtimes.length < 2;
+  ui.runtimeList.replaceChildren(...state.runtimes.map((r) => {
+    const b = el('button', 'model-opt');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(r.id === sel.runtime));
+    b.dataset.runtime = r.id;
+    b.disabled = !r.available && r.id !== sel.runtime;
+    const text = el('span', 'model-opt-text');
+    text.append(el('span', 'model-opt-name', r.name));
+    const desc = !r.available ? r.message : r.detail;
+    if (desc) text.append(el('span', 'model-opt-desc', desc));
+    const check = el('span', 'model-opt-check');
+    check.append(icon('check', 18));
+    b.append(text, check);
+    return b;
+  }));
+  ui.runtimeNote.textContent = state.conv
+    ? '只改这个对话（下一条回复起生效）；其他对话和定时任务各自保持原来的服务。'
+    : '新对话用这里选的服务；已有对话和定时任务各自保持原来的服务。';
+  const models = modelsOf(sel.runtime);
+  const hasAliases = models.some((m) => PRIMARY.has(m.value));
+  ui.modelList.replaceChildren(...models.filter((m) => !hasAliases || PRIMARY.has(m.value)).map(option));
+  const more = hasAliases ? models.filter((m) => !PRIMARY.has(m.value)) : [];
   ui.modelListMore.replaceChildren(...more.map(option));
   ui.modelMore.hidden = !more.length;
   if (more.some((m) => m.value === sel.model)) {
     ui.modelListMore.hidden = false;
     ui.modelMore.setAttribute('aria-expanded', 'true');
   }
-  if (!state.models.length) ui.modelList.replaceChildren(el('p', 'conv-empty', '还没有拿到模型列表，点“刷新列表”重试。'));
+  if (!models.length) ui.modelList.replaceChildren(el('p', 'conv-empty', '还没有拿到模型列表，点“刷新列表”重试。'));
 
   const efforts = sel.info?.efforts || [];
   ui.effortSeg.replaceChildren();
-  const opts = [['', '默认'], ...['low', 'medium', 'high', 'xhigh', 'max'].map((e) => [e, EFFORT_LABEL[e]])];
+  const opts = [['', '默认'], ...['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((e) => [e, EFFORT_LABEL[e]])];
   for (const [value, label] of opts) {
     const b = el('button', '', label);
     b.type = 'button';
@@ -356,34 +411,54 @@ function renderModelPop() {
     b.disabled = !efforts.length || (value && !efforts.includes(value));
     ui.effortSeg.append(b);
   }
-  ui.effortHint.textContent = !efforts.length ? '此模型不支持调节' : (sel.effort ? EFFORT_HINT[sel.effort] : '由 Claude Code 决定');
+  ui.effortHint.textContent = !efforts.length ? '此模型不支持调节' : (sel.effort ? EFFORT_HINT[sel.effort] : '由当前 AI 服务决定');
   const live = isLive();
   ui.modelTiming.hidden = !live;
   ui.modelTiming.textContent = live ? '当前回复仍在进行，所做更改从下一条回复开始生效。' : '';
 }
 
-async function setSelection(model, effort) {
-  const m = findModel(model);
+/**
+ * Moves the open chat (or the draft) to a runtime/model/effort. Only that chat changes; the
+ * choice also becomes the default for new chats, never for other chats or tasks.
+ */
+async function setSelection(model, effort, runtime = currentRuntime()) {
+  const m = modelsOf(runtime).find((x) => x.value === model);
   if (!m) return;
   if (effort && !m.efforts.includes(effort)) effort = null;
-  const prev = { conv: state.conv?.settings, draft: state.draftSel, prefs: state.prefs };
-  const sel = { model, effort: effort || null };
-  if (state.conv) state.conv.settings = sel; else state.draftSel = sel;
-  state.prefs = sel;
+  const rt = runtimeInfo(runtime);
+  const prev = { conv: state.conv?.settings, draft: state.draftSel, prefs: state.prefs, def: state.defaultRuntime };
+  const moved = runtime !== currentRuntime();
+  const sel = { runtime, model, effort: effort || null };
+  if (state.conv) state.conv.settings = { provider: rt?.provider, account: rt?.account ?? null, model, effort: sel.effort };
+  else state.draftSel = sel;
+  state.prefs = { ...state.prefs, model, effort: sel.effort };
+  state.defaultRuntime = runtime;
   updateModelChrome();
   try {
     const jobs = [api('/api/prefs', { method: 'PUT', body: sel })];
     if (state.conv) jobs.push(api(`/api/conversations/${state.conv.id}`, { method: 'PATCH', body: { settings: sel } }));
     await Promise.all(jobs);
     const name = m.value === 'default' ? '默认模型' : m.displayName;
-    announce(`已选择 ${name}${sel.effort ? `，${EFFORT_LABEL[sel.effort]}强度` : ''}`);
-    if (isLive()) toast(`${name}将用于下一条回复`);
+    announce(`已选择 ${moved ? `${rt?.name} · ` : ''}${name}${sel.effort ? `，${EFFORT_LABEL[sel.effort]}强度` : ''}`);
+    if (moved && state.conv) toast(`这个对话改用 ${rt?.name}，从下一条回复开始；其他对话不变`);
+    else if (isLive()) toast(`${name}将用于下一条回复`);
   } catch (err) {
     if (state.conv) state.conv.settings = prev.conv; else state.draftSel = prev.draft;
     state.prefs = prev.prefs;
+    state.defaultRuntime = prev.def;
     updateModelChrome();
     if (err.status !== 401) toast(`保存失败：${err.message}`);
   }
+}
+
+/** Picks a runtime: its last-used (or default) model comes along. */
+function setRuntime(id) {
+  const rt = runtimeInfo(id);
+  if (!rt || id === currentRuntime()) return;
+  const pick = (id === state.defaultRuntime ? state.prefs : null) || rt.defaultModel || {};
+  const m = rt.models.find((x) => x.value === pick.model) || rt.models.find((x) => x.value === rt.defaultModel?.model) || rt.models[0];
+  if (!m) { toast(`${rt.name} 还没有可用的模型列表`); return; }
+  setSelection(m.value, pick.effort || null, id);
 }
 
 /* ================= popovers ================= */
@@ -1120,7 +1195,7 @@ function updateChrome() {
   ui.stop.disabled = stopping;
   ui.stop.setAttribute('aria-label', stopping ? '正在停止' : '停止生成');
   ui.send.disabled = state.sending || state.loading || uploading || !hasContent
-    || state.attachments.some((a) => a.status === 'error') || !state.models.length;
+    || state.attachments.some((a) => a.status === 'error') || !modelsOf().length;
   ui.send.title = uploading ? '附件上传中…' : (asking ? '旁路提问' : (live ? '追加到当前任务' : '发送'));
   ui.convMenuBtn.hidden = !conv?.id || state.loading;
   const project = currentProject();
@@ -1898,14 +1973,14 @@ function thinkingDots() {
 
 function selBody() {
   const sel = currentSel();
-  return { model: sel.model, effort: sel.effort || undefined };
+  return { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined };
 }
 
 async function ensureConversation() {
   if (state.conv) return state.conv.id;
   const sel = currentSel();
   const { conversation } = await api('/api/conversations', {
-    method: 'POST', body: { model: sel.model, effort: sel.effort || undefined, projectId: state.draftProject || undefined },
+    method: 'POST', body: { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined, projectId: state.draftProject || undefined },
   });
   state.conv = { ...conversation, messages: [], leafId: null, run: null };
   history.replaceState(null, '', `#${conversation.id}`);
@@ -1916,7 +1991,8 @@ function afterStart(res) {
   state.askMode = 'add';
   state.conv.leafId = res.leafId;
   state.run = { id: res.run.id, messageId: res.run.messageId };
-  state.conv.settings = { model: res.assistantMessage.requested.model, effort: res.assistantMessage.requested.effort || null };
+  const req = res.assistantMessage.requested;
+  state.conv.settings = { provider: req.provider, account: req.account ?? null, model: req.model, effort: req.effort || null };
   render(true);
   openStream(res.run.id, res.run.seq);
   refreshList();
@@ -2057,9 +2133,18 @@ async function sendFollowup(text, ready) {
   } catch (err) {
     const m = conv.messages.find((x) => x.id === msgId);
     if (m) m.queued = (m.queued || []).filter((q) => q !== temp);
-    if (state.conv !== conv) { stashDraft(conv, saved.text, saved.attachments); return; }
-    if (m) scheduleMessageRender(m);
+    if (state.conv?.id !== conv.id) { stashDraft(conv, saved.text, saved.attachments); return; }
+    if (m && state.conv === conv) scheduleMessageRender(m);
     const restored = restoreComposer(saved.text, saved.attachments);
+    if (err.status === 409 && err.message === '这条回复已经结束，请直接发送') {
+      // A definite rejection, not a transport failure. Refresh the route, never replay the POST.
+      await reloadCurrent();
+      if (state.conv?.id === conv.id) {
+        const reason = isLive() ? '这条回复的输入已关闭，补充未送达。请等当前回复结束后发送。' : '上一条回复已结束，现在可以直接发送。';
+        setError(ui.composerError, reason + (restored ? '内容已放回输入框。' : ''));
+      }
+      return;
+    }
     if (err.status !== 401) setError(ui.composerError, `${err.message}${restored ? '（内容已放回输入框）' : ''}`);
   } finally {
     state.sending = false;
@@ -2422,7 +2507,11 @@ initExtras({
   api, toast, openMenu, newChat: () => newChat(currentProject()?.id || null), openModelPop, openBrowser, openFiles, openTerminal, openSide, pickFiles, setComposer, sendCommand,
   input: () => ui.input,
   currentConv: () => (state.conv?.id ? { id: state.conv.id, live: isLive() } : null),
-  models: () => state.models,
+  models: () => modelsOf(),
+  runtimes: () => state.runtimes,
+  defaultRuntime: () => state.defaultRuntime,
+  currentRuntime: () => runtimeInfo(currentRuntime()),
+  reloadModels: loadModels,
   prefs: () => state.prefs || { model: 'default', effort: null },
   setPrefs: (p) => { state.prefs = { ...state.prefs, ...p }; updateModelChrome(); },
   rerender: () => { imageNodes.clear(); render(); },
@@ -2623,6 +2712,13 @@ ui.jump.addEventListener('click', () => scrollToBottom(true));
 
 ui.modelBtn.addEventListener('click', () => (ui.modelPop.hidden ? openModelPop() : closePops()));
 ui.modelPop.addEventListener('click', (e) => {
+  const rtOpt = e.target.closest('[data-runtime]');
+  if (rtOpt) {
+    if (!rtOpt.disabled) setRuntime(rtOpt.dataset.runtime);
+    renderModelPop();
+    ui.modelPop.querySelector(`[data-runtime="${CSS.escape(rtOpt.dataset.runtime)}"]`)?.focus();
+    return;
+  }
   const opt = e.target.closest('.model-opt');
   if (opt) {
     const sel = currentSel();
@@ -2659,8 +2755,8 @@ ui.modelRefresh.addEventListener('click', async () => {
   ui.modelRefresh.disabled = true;
   ui.modelRefresh.textContent = '刷新中…';
   try {
-    const data = await api('/api/models/refresh', { method: 'POST', body: {} });
-    state.models = data.models;
+    const data = await api('/api/models/refresh', { method: 'POST', body: { runtime: currentRuntime() || undefined } });
+    applyModels(data);
     updateModelChrome();
     toast('模型列表已更新');
   } catch (err) {

@@ -114,7 +114,13 @@ async function onUser(content) {
     // Ends the turn with a background task running; its completion starts one more turn, and
     // the process keeps running for it even after stdin ends, as the CLI does.
     backgroundRunning = true;
-    out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1', task_type: 'local_bash' }], session_id: sessionId });
+    const announce = () => out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b1', task_type: 'local_bash' }], session_id: sessionId });
+    if (text === 'late-background') {
+      out({ type: 'user', tool_use_result: { backgroundTaskId: 'b1' }, message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'tool_b1', content: 'Command running in background with ID: b1.' },
+      ] } });
+      setTimeout(announce, 1000);
+    } else announce();
     streamText('msg_b1', ['waiting']);
     result('waiting');
     setTimeout(() => {

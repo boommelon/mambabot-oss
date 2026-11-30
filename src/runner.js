@@ -2,12 +2,15 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { claudeEnv } from './claude-accounts.js';
 import { StreamTranslator, approvalDetail, summarizeTool } from './stream.js';
+import { GeminiRunner } from './gemini.js';
+import { CodexRunner } from './codex.js';
 
 const RECENT_KEEP_MS = 2 * 60 * 1000;
 const STDERR_KEEP = 2000;
 // After the last background task ends Claude Code normally starts a turn for its notification;
 // if none starts within this time the reply is over.
 const BACKGROUND_SETTLE_MS = 15 * 1000;
+const RESULT_SETTLE_MS = 100;
 
 // Appended to Claude's system prompt on every web run. Facts about one particular host
 // (machine, other sessions, SSH aliases, sudo) belong in `<configDir>/handoff.md`, which is
@@ -15,7 +18,9 @@ const BACKGROUND_SETTLE_MS = 15 * 1000;
 const HANDOFF = [
   '你正在通过 MambaBot 网页界面为唯一的所有者工作，对方从手机或浏览器访问。',
   '网页端无法回答交互式提问。需要授权的工具调用会交给所有者在网页上允许或拒绝；被拒绝时说明影响并给出替代方案。',
-  // Claude Code asks for these even under bypassPermissions; avoiding them keeps 完全放行 quiet.
+];
+// Claude Code asks for these even under bypassPermissions; avoiding them keeps 完全放行 quiet.
+const CLAUDE_HANDOFF = [
   '写 Bash 命令时避开 Claude Code 在任何权限模式下（包括完全放行）都要人工确认的写法：不要把 cd 和写文件、重定向、rm 放进同一条命令（直接用绝对路径，或 git -C、make -C、--prefix 之类的参数）；rm 的目标写成不带通配符的绝对路径（要清空目录就 rm -rf 绝对路径后再 mkdir，或用 find 绝对路径 -delete）；不要用进程替换 <(...) 或 >(...)（改用临时文件、管道或 heredoc）；写入目标路径里不要用 $变量、~user、反引号或引号拼接。能拆成几条简单命令就拆开。',
 ];
 const BROWSER_HANDOFF = [
@@ -26,7 +31,7 @@ const BROWSER_HANDOFF = [
 const TOOLS_HANDOFF = [
   '图文并茂：网页会把回复里的 Markdown 图片直接显示出来。讲解时需要配图（截图、图表、示意图、网上的图片），就在正文相应位置写 ![简短说明](地址)，可以和文字穿插、一条回复放多张。地址可以是本机文件的绝对路径、相对当前工作目录的路径，或 https 图片链接（服务器代为加载，所有者在国内也能看到）。本机图片在回复结束时自动保存一份，之后文件被删也不影响显示。不要为了显示图片再额外调用工具。',
   '让所有者阅读文件：PDF、Word（docx）、Excel（xlsx）、PPT（pptx）、CSV、Markdown、代码、Jupyter 笔记本、音视频都能在网页里直接打开。正文里写 Markdown 链接 [报告.pdf](/绝对/路径/报告.pdf) 或用反引号写出路径，所有者点一下就能在网页右侧阅读。要把成品文件作为附件交付（保存一份副本、方便下载），用 assistant-media 的 show_file。',
-  '定时任务：所有者在网页“定时任务”里能看到和编辑的任务，用 assistant-tasks 工具查看、新建、修改、删除（cron 为 5 段表达式，按服务器本地时间）。不要用 CronCreate、系统 crontab 或 /loop 代替，它们在网页端不会持续存在或不可见。',
+  '定时任务：所有者在网页“定时任务”里能看到和编辑的任务，用 assistant-tasks 工具查看、新建、修改、删除（cron 为 5 段表达式，按服务器本地时间）。每个任务固定自己的 AI 服务、账号和模型，切换网页默认服务不会改变已有任务。不要用 CronCreate、系统 crontab 或 /loop 代替，它们在网页端不会持续存在或不可见。',
   '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
 ];
 
@@ -46,6 +51,9 @@ export class RunManager {
     Object.assign(this, { cfg, store, log, spawnImpl, catalog });
     // Config directory of the Claude account to run as (see claude-accounts.js); set by the server.
     this.claudeDir = () => undefined;
+    this.provider = () => 'claude';
+    this.gemini = new GeminiRunner(this);
+    this.codex = new CodexRunner(this);
     this.onRunEnd = null;
     this.beforeSave = null;
     this.handoffExtra = '';
@@ -76,8 +84,18 @@ export class RunManager {
    */
   start(conv, message, content, {
     model = '', effort = '', resume = null, runId = randomUUID(), extraArgs = [], permissionMode = 'manual',
-    cwd = this.cfg.claudeCwd, project = null,
+    cwd = this.cfg.claudeCwd, project = null, mcpServers = [], provider = this.provider(),
+    // The chat's own Claude account (claude-accounts.js); undefined = the server's default.
+    account = null, claudeDir = this.claudeDir(), codexThread = null, compact = false,
   } = {}) {
+    if (provider === 'gemini') return this.gemini.start(conv, message, content, {
+      model, effort, runId, permissionMode, cwd, project, mcpServers,
+    });
+    if (provider === 'codex') return this.codex.start(conv, message, content, {
+      model, effort, runId, permissionMode, cwd, project, mcpServers, thread: codexThread, compact,
+    });
+    message.provider = 'claude';
+    if (account) message.account = account;
     const mode = PERMISSION_MODES.includes(permissionMode) ? permissionMode : 'manual';
     if (this.shuttingDown) throw new Error('服务正在重启');
     const run = {
@@ -87,7 +105,7 @@ export class RunManager {
       sent: new Set(), inputClosed: false,
       // Between turns (after a result) and the background tasks Claude left running: while any
       // run, Claude Code wakes the reply up again when they finish, so input stays open.
-      idle: false, background: 0, settleTimer: null,
+      idle: false, background: 0, announcedTasks: new Set(), settleTimer: null,
     };
     run.translator = new StreamTranslator(message, (ev) => this.emit(run, ev));
     this.active.set(conv.id, run);
@@ -116,7 +134,7 @@ export class RunManager {
 
     const child = this.spawnImpl(this.cfg.claudeBin, args, {
       cwd,
-      env: claudeEnv(this.claudeDir()),
+      env: claudeEnv(claudeDir),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     run.child = child;
@@ -146,9 +164,10 @@ export class RunManager {
     return run;
   }
 
-  handoff(mode, cwd = this.cfg.claudeCwd, project = null) {
+  /** System prompt addition for one run; `provider` drops the lines only Claude Code needs. */
+  handoff(mode, cwd = this.cfg.claudeCwd, project = null, provider = 'claude') {
     return [
-      ...HANDOFF,
+      ...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []),
       projectNote(project, cwd),
       ...(this.cfg.browserEnabled ? BROWSER_HANDOFF : []), ...TOOLS_HANDOFF,
       ...(this.handoffExtra ? [this.handoffExtra] : []), MODE_NOTE[mode],
@@ -158,7 +177,7 @@ export class RunManager {
   /** A reply must never silently come from a different model than the one selected. */
   checkModel(run) {
     const { msg } = run;
-    const want = msg.requested?.model && this.catalog?.find(msg.requested.model)?.resolvedModel;
+    const want = msg.requested?.model && this.catalog?.find(msg.requested.model, msg.requested.provider || msg.provider)?.resolvedModel;
     if (want && msg.modelUsed && msg.modelUsed !== want) {
       run.translator.pushPart({ type: 'notice', text: `注意：运行时实际使用的是 ${msg.modelUsed}，不是所选的 ${want}。` });
     }
@@ -184,7 +203,9 @@ export class RunManager {
    */
   followup(convId, entry, content) {
     const run = this.active.get(convId);
-    if (!run || run.finished || run.stopRequested || run.terminated || run.inputClosed) return false;
+    if (run?.backend) return run.backend.followup(run, entry, content);
+    if (!run || run.finished || run.stopRequested || run.terminated || run.inputClosed || !run.child?.stdin?.writable) return false;
+    clearTimeout(run.settleTimer);
     run.msg.queued = [...(run.msg.queued || []), entry];
     this.emit(run, { type: 'meta', queued: run.msg.queued });
     this.sendUser(run, entry.id, content);
@@ -239,20 +260,46 @@ export class RunManager {
     }
     if (m.type === 'user' && m.isReplay && run.sent.has(m.uuid)) return this.delivered(run, m.uuid);
     run.translator.handle(m);
+    if (m.parent_tool_use_id) return;
+    // A background Bash result can precede BOTH the turn result and the first task-list event.
+    // Once stdin is ended it cannot be reopened, even if the child stays alive for that job.
+    if (m.type === 'user' && !m.isReplay && Array.isArray(m.message?.content)) {
+      const blocks = m.message.content.filter((b) => b.type === 'tool_result' && !b.is_error);
+      const ids = [];
+      if (blocks.length && typeof m.tool_use_result?.backgroundTaskId === 'string') ids.push(m.tool_use_result.backgroundTaskId);
+      for (const b of blocks) {
+        const part = run.msg.parts[run.translator.toolIndex.get(b.tool_use_id)];
+        if (part?.name !== 'Bash') continue;
+        const output = typeof b.content === 'string' ? b.content : b.content?.[0]?.text;
+        const match = /^Command running in background with ID: ([\w-]+)\./.exec(output || '');
+        if (match) ids.push(match[1]);
+      }
+      for (const id of ids) if (id) run.announcedTasks.add(id);
+    }
     if (m.type === 'system' && m.subtype === 'init') {
+      clearTimeout(run.settleTimer);
       run.idle = false;
       this.noteWaiting(run);
     } else if (m.type === 'system' && m.subtype === 'background_tasks_changed') {
-      run.background = Array.isArray(m.tasks) ? m.tasks.length : 0;
+      if (!Array.isArray(m.tasks)) return;
+      run.announcedTasks.clear();
+      run.background = m.tasks.length;
       this.noteWaiting(run);
       if (!run.background && run.idle) {
         clearTimeout(run.settleTimer);
         run.settleTimer = setTimeout(() => this.closeInputIfDone(run), BACKGROUND_SETTLE_MS);
       }
+    } else if (m.type === 'system' && m.subtype === 'task_notification' && run.announcedTasks.delete(m.task_id)) {
+      this.noteWaiting(run);
+      clearTimeout(run.settleTimer);
+      run.settleTimer = setTimeout(() => this.closeInputIfDone(run), BACKGROUND_SETTLE_MS);
     } else if (m.type === 'result') {
       run.idle = true;
       this.noteWaiting(run);
-      this.closeInputIfDone(run);
+      clearTimeout(run.settleTimer);
+      if (!run.background && !run.announcedTasks.size) {
+        run.settleTimer = setTimeout(() => this.closeInputIfDone(run), RESULT_SETTLE_MS);
+      }
     }
     return undefined;
   }
@@ -262,14 +309,14 @@ export class RunManager {
    * after a result once no follow-up waits for its turn and no background task can wake it up.
    */
   closeInputIfDone(run) {
-    if (!run.idle || run.inputClosed || run.msg.queued?.length || run.background) return;
+    if (!run.idle || run.inputClosed || run.msg.queued?.length || run.background || run.announcedTasks.size) return;
     run.inputClosed = true;
     run.child.stdin.end();
   }
 
   /** Tells the page the reply is waiting on background tasks (and still takes messages). */
   noteWaiting(run) {
-    const background = run.idle ? run.background : 0;
+    const background = run.idle ? Math.max(run.background, run.announcedTasks.size) : 0;
     if ((run.msg.background || 0) === background) return;
     if (background) run.msg.background = background;
     else delete run.msg.background;
@@ -314,6 +361,7 @@ export class RunManager {
   }
 
   resolveApproval(run, approvalId, decision, reply = true) {
+    if (run.backend) return run.backend.resolveApproval(run, approvalId, reply ? decision : 'expired');
     const a = approvalId && run.approvals.get(approvalId);
     if (!a) return false;
     run.approvals.delete(approvalId);
@@ -347,6 +395,7 @@ export class RunManager {
 
   /** Interrupt politely, then escalate; bounded so a stuck process cannot hold a run. */
   terminate(run) {
+    if (run.backend) return run.backend.cancel(run);
     run.terminated = true;
     this.send(run, { type: 'control_request', request_id: `stop_${run.id}`, request: { subtype: 'interrupt' } });
     run.child?.stdin?.end();
@@ -384,6 +433,7 @@ export class RunManager {
     const result = translator.result;
     let status = 'done';
     let error;
+    const runtime = run.backend?.name || (run.backend ? 'Gemini' : 'Claude');
     if (run.stopRequested) {
       status = 'stopped';
     } else if (run.terminated) {
@@ -391,13 +441,13 @@ export class RunManager {
       error = '服务在回复过程中重启，这条回复已中断。';
     } else if (run.spawnError) {
       status = 'error';
-      error = '无法启动 Claude，请检查服务配置。';
+      error = `无法启动 ${runtime}，请检查服务配置。`;
     } else if (!result) {
       status = 'error';
-      error = `Claude 进程意外退出（${signal || `代码 ${code}`}）。`;
+      error = `${runtime} 进程意外退出（${signal || `代码 ${code}`}）。`;
     } else if (result.is_error || result.subtype !== 'success') {
       status = 'error';
-      error = clipError(result.result) || `Claude 返回错误（${result.subtype}）。`;
+      error = clipError(result.result) || `${runtime} 返回错误（${result.subtype}）。`;
     }
     const denials = result?.permission_denials || [];
     if (denials.length && status !== 'stopped') {

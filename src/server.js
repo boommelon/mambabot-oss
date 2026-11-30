@@ -12,6 +12,9 @@ import { ConversationStore, ID_RE, pathTo, resumePlan } from './store.js';
 import { conversationWindow, messageView, sendConversationJson } from './conversation-view.js';
 import { PERMISSION_MODES, RunManager } from './runner.js';
 import { ModelCatalog } from './models.js';
+import { GeminiService, historyText } from './gemini.js';
+import { CodexService, codexContext, codexThreadPlan } from './codex.js';
+import { PROVIDERS, parseRuntime, runtimeId } from './runtimes.js';
 import { MAX_ATTACHMENTS, MAX_UPLOAD, UploadStore } from './uploads.js';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { BrowserManager, RfbFilter } from './browser.js';
@@ -68,6 +71,12 @@ const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.webmanif
 // Reply images copied into the upload store when a reply ends (so they outlive the file).
 const MAX_SNAPSHOTS = 30;
 const REMOTE_IMAGE_MODES = ['auto', 'click'];
+// What the page offers per service; everything else works the same on all of them.
+const FEATURES = {
+  claude: { compact: true, btw: true, context: true, commands: true },
+  codex: { compact: true, btw: true, context: true, commands: false },
+  gemini: { compact: false, btw: false, context: false, commands: false },
+};
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
@@ -156,8 +165,28 @@ export async function createApp(cfg = loadConfig(), log = console) {
   await uploads.load();
   const prefsPath = join(cfg.dataDir, 'prefs.json');
   let prefs = { model: 'default', effort: null, permissionMode: 'auto', maxRuns: cfg.maxRuns, remoteImages: 'auto', ...(await readJson(prefsPath, {})) };
+  const gemini = new GeminiService(cfg);
+  const codex = new CodexService(cfg);
+  if (cfg.geminiBin) await gemini.load();
+  if (cfg.codexBin) await codex.load();
+  const provider = () => cfg.codexBin && prefs.provider === 'codex' ? 'codex' : cfg.geminiBin && prefs.provider === 'gemini' ? 'gemini' : 'claude';
+  const providerService = (id = provider()) => ({ gemini, codex })[id];
+  const providerName = (id = provider()) => ({ claude: 'Claude', gemini: 'Gemini', codex: 'Codex' })[id];
+  catalog.provider = provider;
+  catalog.gemini = gemini;
+  catalog.codex = codex;
+  if (provider() !== 'claude') await providerService().refresh().catch((err) => log.warn(`${provider()} 初始化失败`, err.message));
+  // Chats and tasks of every configured service can run whatever the default is, so every
+  // service's model list is loaded, not only the default one's.
+  const configured = PROVIDERS.filter((p) => p === 'claude' || (p === 'codex' && cfg.codexBin) || (p === 'gemini' && cfg.geminiBin));
+  const listsReady = Promise.allSettled([
+    ...(catalog.probing ? [catalog.probing] : []),
+    ...configured.filter((p) => p !== 'claude' && p !== provider())
+      .map((p) => providerService(p).refresh().catch((err) => log.warn(`${p} 模型列表读取失败`, err.message))),
+  ]);
   const maxRuns = () => prefs.maxRuns || cfg.maxRuns;
   const runs = new RunManager({ cfg, store, log, catalog });
+  runs.provider = provider;
   runs.handoffExtra = (await readFile(join(cfg.configDir, 'handoff.md'), 'utf8').catch(() => '')).trim();
   const browser = cfg.browserEnabled ? new BrowserManager({ cfg, log }) : null;
   await browser?.init();
@@ -168,25 +197,113 @@ export async function createApp(cfg = loadConfig(), log = console) {
   for (const a of claudeAccounts.filter((x) => !x.sharedHistory)) {
     log.warn(`Claude 账号「${a.name}」没有和默认账号共享 projects 目录，切换到它后旧对话无法续接`);
   }
-  const activeAccount = () => claudeAccounts.find((a) => a.id === prefs.claudeAccount) || claudeAccounts[0] || null;
-  const claudeDir = () => { const a = activeAccount(); return a ? a.dir : undefined; };
+  const accountById = (id) => claudeAccounts.find((a) => a.id === id) || null;
+  // The account new chats start with; each chat and task keeps its own (runtimes.js).
+  const activeAccount = () => accountById(prefs.claudeAccount) || claudeAccounts[0] || null;
+  /** CLAUDE_CONFIG_DIR for one account id (null = the default account); undefined without accounts. */
+  const dirOf = (accountId = null) => {
+    if (!claudeAccounts.length) return undefined;
+    return (accountById(accountId) || activeAccount()).dir;
+  };
+  const claudeDir = () => dirOf(null);
   const accountServices = new Map(claudeAccounts.map((a) => [a.id, new AccountService({ cfg, log, catalog, dir: a.dir })]));
   const fallbackAccount = new AccountService({ cfg, log, catalog });
-  const accountService = () => accountServices.get(activeAccount()?.id) || fallbackAccount;
+  const accountService = (accountId = null) => accountServices.get((accountById(accountId) || activeAccount())?.id) || fallbackAccount;
+
+  /** { provider, account } for a runtime id, or null when it is not configured here. */
+  function resolveRuntime(id) {
+    const rt = parseRuntime(id);
+    if (!rt || !configured.includes(rt.provider)) return null;
+    if (rt.provider !== 'claude') return { provider: rt.provider, account: null };
+    if (!claudeAccounts.length) return { provider: 'claude', account: null };
+    const a = rt.account ? accountById(rt.account) : activeAccount();
+    return a ? { provider: 'claude', account: a.id } : null;
+  }
+  const defaultRuntime = () => ({ provider: provider(), account: provider() === 'claude' ? activeAccount()?.id ?? null : null });
+  /** Model and effort a service starts with: the owner's last choice on it, else its own default. */
+  const defaultSel = (p) => {
+    const saved = p === provider() ? { model: prefs.model, effort: prefs.effort } : prefs.providerModels?.[p];
+    const list = catalog.modelsFor(p);
+    const m = saved?.model ? list.find((x) => x.value === saved.model) : null;
+    if (m) return { model: m.value, effort: saved.effort && m.efforts.includes(saved.effort) ? saved.effort : null };
+    return { model: providerService(p)?.defaultModel || (p === 'claude' ? 'default' : list[0]?.value) || 'default', effort: null };
+  };
+  /** Same Claude session store (projects directory): sessions resume across these accounts. */
+  const sharedSessions = (a, b) => {
+    if (!claudeAccounts.length) return true;
+    const x = accountById(a) || claudeAccounts[0];
+    const y = accountById(b) || claudeAccounts[0];
+    return x === y || (x.sharedHistory && y.sharedHistory);
+  };
+  /**
+   * The runtime a chat runs on. Chats from before runtimes existed get the service of their
+   * newest reply (or of their model) and the first account, never the current default, so
+   * switching the default later does not move them either.
+   */
+  function runtimeOf(conv) {
+    const st = conv.settings || {};
+    if (st.provider) {
+      const rt = resolveRuntime(runtimeId(st.provider, st.account));
+      if (rt) return rt;
+    }
+    const last = pathTo(conv, conv.leafId).filter((m) => m.role === 'assistant').at(-1);
+    const p = last?.provider || catalog.providerOf(st.model) || (last ? 'claude' : null);
+    const rt = p && resolveRuntime(runtimeId(p, p === 'claude' ? last?.account || claudeAccounts[0]?.id || null : null));
+    if (rt && (last || st.model)) conv.settings = { ...st, provider: rt.provider, account: rt.account };
+    return rt || defaultRuntime();
+  }
+  const providerOfTask = (t) => {
+    if (t.provider) return { provider: t.provider, account: t.account ?? null };
+    const p = catalog.providerOf(t.model) || (t.model ? null : provider());
+    return p ? { provider: p, account: p === 'claude' ? claudeAccounts[0]?.id ?? null : null } : null;
+  };
+  function runtimeList() {
+    const status = (p) => {
+      const a = providerService(p)?.availability;
+      return a ? { available: a.state === 'ready', message: a.message } : { available: true, message: '' };
+    };
+    const entry = (p, account, name, detail) => ({
+      id: runtimeId(p, account), provider: p, account, name, detail, ...status(p), features: FEATURES[p],
+      defaultModel: defaultSel(p), models: catalog.modelsFor(p),
+    });
+    const list = claudeAccounts.length
+      ? claudeAccounts.map((a) => entry('claude', a.id, claudeAccounts.length > 1 ? `Claude · ${a.name}` : 'Claude', a.sharedHistory ? '' : '没有共享对话记录和记忆'))
+      : [entry('claude', null, 'Claude', '')];
+    if (configured.includes('codex')) list.push(entry('codex', null, 'Codex · ChatGPT', codex.account?.email || cfg.codexEmail || ''));
+    if (configured.includes('gemini')) list.push(entry('gemini', null, 'Gemini · Google AI', cfg.geminiEmail || ''));
+    return list;
+  }
   runs.claudeDir = claudeDir;
   catalog.claudeDir = claudeDir;
   const contextProbe = new ContextProbe({ cfg });
   contextProbe.claudeDir = claudeDir;
   const scheduler = new TaskScheduler({ cfg, log });
   // A task without a model follows the owner's default, so effort is checked against that.
-  scheduler.validateModel = (model, effort) => catalog.validate(model || prefs.model || 'default', effort);
+  scheduler.validateModel = (model, effort, p = null) => {
+    const on = p || provider();
+    return catalog.validate(model || defaultSel(on).model, effort, on);
+  };
+  scheduler.resolveRuntime = (id) => resolveRuntime(String(id));
+  scheduler.defaultRuntime = () => runtimeId(defaultRuntime().provider, defaultRuntime().account);
   await scheduler.load();
+  // Tasks from before runtimes are pinned once every model list is in (a Codex model is Codex).
+  listsReady.then(() => scheduler.migrate(providerOfTask)).catch((err) => log.warn('定时任务迁移失败', err.message));
   const taskMcp = new TaskMcp({
     scheduler,
     info: () => ({
-      defaults: { model: prefs.model || 'default', effort: prefs.effort || null },
-      models: catalog.models.map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
+      defaults: defaultSel(provider()),
+      models: catalog.modelsFor().map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
+      defaultRuntime: runtimeId(defaultRuntime().provider, defaultRuntime().account),
+      runtimes: runtimeList().map((r) => ({
+        runtime: r.id, name: r.name, available: r.available, defaultModel: r.defaultModel.model,
+        models: r.models.map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
+      })),
     }),
+    runtimeOf: (runId) => {
+      const run = [...runs.active.values()].find((r) => r.id === runId);
+      const req = run?.msg.requested;
+      return req?.provider ? runtimeId(req.provider, req.account) : null;
+    },
   });
   const hostFiles = new HostFiles(cfg);
   const remoteImages = new RemoteImages({ dataDir: cfg.dataDir, log, fakeIp: cfg.remoteFakeIp });
@@ -325,13 +442,29 @@ export async function createApp(cfg = loadConfig(), log = console) {
     });
   }
 
-  /** Model/effort for one reply: explicit request, else the chat's, else the owner's default. */
+  /**
+   * Runtime, model and effort for one reply: explicit request, else the chat's own, else the
+   * service's default. Never the default service: a chat stays where it is until the owner
+   * moves that chat.
+   */
   function selection(body, conv) {
-    const model = typeof body.model === 'string' && body.model ? body.model : (conv.settings?.model || prefs.model || 'default');
-    let effort = typeof body.effort === 'string' && body.effort ? body.effort : (conv.settings?.effort || prefs.effort || '');
+    const own = runtimeOf(conv);
+    let rt = own;
+    if (typeof body.runtime === 'string' && body.runtime) {
+      rt = resolveRuntime(body.runtime);
+      if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
+    }
+    const svc = providerService(rt.provider);
+    if (svc && svc.availability.state !== 'ready') throw new HttpError(409, svc.availability.message);
+    const same = rt.provider === own.provider;
+    const fallback = defaultSel(rt.provider);
+    const explicit = typeof body.model === 'string' && body.model;
+    let model = explicit || (same && conv.settings?.model) || fallback.model;
+    if (!explicit && !catalog.find(model, rt.provider)) model = fallback.model;
+    let effort = typeof body.effort === 'string' && body.effort ? body.effort : ((same && conv.settings?.effort) || fallback.effort || '');
     let m;
     try {
-      m = catalog.validate(model, null);
+      m = catalog.validate(model, null, rt.provider);
     } catch (err) {
       throw new HttpError(400, err.message);
     }
@@ -339,10 +472,30 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (typeof body.effort === 'string' && body.effort) throw new HttpError(400, `${m.displayName} 不支持这个推理强度`);
       effort = '';
     }
-    return { model, effort };
+    return { model, effort, provider: rt.provider, account: rt.account };
   }
 
-  async function startTurn(conv, { parentId, userMessage, content, sel, resume, offline = false }) {
+  const lastReply = (conv, parentId) => pathTo(conv, parentId).filter((x) => x.role === 'assistant').at(-1);
+
+  /** How the reply continues: Claude resumes its session; `carry` sends the history as text. */
+  function turnPlan(conv, parentId, sel) {
+    if (sel.provider !== 'claude') return { ok: true, resume: null };
+    const prior = lastReply(conv, parentId);
+    if (prior && (prior.provider || 'claude') !== 'claude') return { ok: true, resume: null, carry: prior.provider };
+    if (prior && !sharedSessions(prior.account, sel.account)) return { ok: true, resume: null, carry: 'claude' };
+    return resumePlan(conv, parentId);
+  }
+
+  async function startTurn(conv, { parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false }) {
+    const selectedProvider = sel.provider || provider();
+    if (selectedProvider === 'claude' && carry) {
+      const history = historyText(conv, parentId);
+      if (history.length > 2 * 1024 * 1024) throw new HttpError(400, '当前分支历史过长，请新建对话');
+      const from = carry === 'claude' ? '另一个 Claude 账号' : providerName(carry);
+      content = [{ type: 'text', text: `从 ${from} 切换到 Claude，以下是当前分支的可见历史：\n${history}\n\n当前消息：` },
+        ...(typeof content === 'string' ? [{ type: 'text', text: content }] : content)];
+      resume = null;
+    }
     const now = new Date().toISOString();
     const assistantMessage = {
       id: crypto.randomUUID(), role: 'assistant', parentId: userMessage.id, createdAt: now, status: 'running',
@@ -350,7 +503,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     };
     conv.messages.push(assistantMessage);
     conv.leafId = assistantMessage.id;
-    conv.settings = { model: sel.model, effort: sel.effort || null };
+    conv.settings = { provider: sel.provider, account: sel.account ?? null, model: sel.model, effort: sel.effort || null };
     store.touch(conv);
     const runId = crypto.randomUUID();
     const servers = { [TASK_SERVER]: taskMcp.serverFor(runId), [MEDIA_SERVER]: mediaMcp.serverFor(runId) };
@@ -364,9 +517,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
     // Listing tasks and showing the owner a file are read-only for the owner, so pre-approved.
     const extraArgs = ['--mcp-config', mcpFile, '--allowedTools', `mcp__${TASK_SERVER}__list_scheduled_tasks,mcp__${MEDIA_SERVER}__show_file`];
     const project = conv.projectId ? projects.get(conv.projectId) : null;
+    const mcpServers = selectedProvider !== 'claude' ? Object.entries((await readJson(mcpFile, {})).mcpServers || {}).map(([name, s]) => ({
+      name, type: s.type || 'http', url: s.url, headers: Object.entries(s.headers || {}).map(([name, value]) => ({ name, value })),
+    })) : [];
     const run = runs.start(conv, assistantMessage, content, {
       model: sel.model, effort: sel.effort, resume, runId, extraArgs, permissionMode: prefs.permissionMode,
       cwd: cwdOf(conv), project: project && { name: project.name, remote: remoteInfo(project, offline) },
+      mcpServers, provider: selectedProvider, account: sel.account ?? null, claudeDir: dirOf(sel.account ?? null), compact,
     });
     return { assistantMessage, run };
   }
@@ -435,11 +592,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
   async function beginMessage(conv, body, { text, files }, offline = false) {
     preflight(conv);
     const parentId = parentFor(conv, body.parentId);
-    const plan = resumePlan(conv, parentId);
-    if (!plan.ok) throw new HttpError(409, plan.error);
     const sel = selection(body, conv);
-    if (COMPACT_RE.test(text)) {
-      if (!plan.resume) throw new HttpError(400, '这个对话还没有可压缩的上下文');
+    const plan = turnPlan(conv, parentId, sel);
+    if (!plan.ok) throw new HttpError(409, plan.error);
+    const compact = COMPACT_RE.test(text);
+    if (compact) {
+      if (!FEATURES[sel.provider].compact) throw new HttpError(400, `${providerName(sel.provider)} 暂不支持手动上下文压缩`);
+      const has = sel.provider === 'codex' ? codexThreadPlan(conv, parentId).mode !== 'new' : Boolean(plan.resume);
+      if (!has) throw new HttpError(400, '这个对话还没有可压缩的上下文');
       if (files.length) throw new HttpError(400, '压缩上下文时不能附带文件');
     }
 
@@ -450,7 +610,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
     conv.messages.push(userMessage);
     if (!conv.title) conv.title = makeTitle(text || files[0].name);
     const content = await uploads.buildContent(text, files);
-    const { assistantMessage, run } = await startTurn(conv, { parentId, userMessage, content, sel, resume: plan.resume, offline });
+    const { assistantMessage, run } = await startTurn(conv, {
+      parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry, compact: compact && sel.provider === 'codex', offline,
+    });
     await store.saveNow(conv);
     return { userMessage, assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } };
   }
@@ -462,10 +624,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
    */
   async function createConversation(req, res) {
     const body = await readBody(req);
-    let settings = {};
+    // A new chat is pinned to a runtime right away: the one asked for, else the default now.
+    const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : defaultRuntime();
+    if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
+    let settings = { provider: rt.provider, account: rt.account, ...defaultSel(rt.provider) };
     if (body.model) {
-      try { catalog.validate(String(body.model), body.effort ? String(body.effort) : null); } catch (err) { throw new HttpError(400, err.message); }
-      settings = { model: String(body.model), effort: body.effort ? String(body.effort) : null };
+      try { catalog.validate(String(body.model), body.effort ? String(body.effort) : null, rt.provider); } catch (err) { throw new HttpError(400, err.message); }
+      settings = { ...settings, model: String(body.model), effort: body.effort ? String(body.effort) : null };
     }
     let project = null;
     if (body.projectId) {
@@ -479,7 +644,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       input = await readInput(body.message);
       if (COMPACT_RE.test(input.text)) throw new HttpError(400, '新对话还没有可压缩的上下文');
       if (runs.activeCount >= maxRuns()) throw new HttpError(429, `同时进行的回复已达上限（${maxRuns()} 个，可在设置里调整），请稍后再试`);
-      selection(body, { settings: {} });
+      selection(body, { settings, messages: [], leafId: null });
       offline = await remoteGate(project, body);
     }
     const conv = await store.create(settings);
@@ -503,6 +668,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
    * chat up to the last finished reply as context plus the running turn's progress as text.
    */
   async function postSideQuestion(req, res, conv) {
+    const rt = runtimeOf(conv);
+    if (!FEATURES[rt.provider].btw) throw new HttpError(400, `${providerName(rt.provider)} 暂不支持旁路提问，请发送普通消息`);
     const body = await readBody(req);
     const question = typeof body.text === 'string' ? body.text.trim() : '';
     if (!question) throw new HttpError(400, '问题不能为空');
@@ -512,11 +679,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
     let anchor;
     let plan;
     let progress = '';
+    let finished = null;
     if (live) {
       anchor = byId.get(runs.publicState(conv.id).messageId);
       const userMessage = byId.get(anchor?.parentId);
       plan = resumePlan(conv, userMessage?.parentId ?? null);
       progress = progressText(userMessage, anchor);
+      finished = byId.get(userMessage?.parentId) || null;
     } else {
       anchor = byId.get(conv.leafId);
       if (!anchor) throw new HttpError(400, '先发一条消息，再旁路提问');
@@ -524,17 +693,23 @@ export async function createApp(cfg = loadConfig(), log = console) {
       let a = anchor;
       while (a && a.role !== 'assistant') a = byId.get(a.parentId);
       plan = resumePlan(conv, a ? a.id : null);
+      finished = a || null;
     }
     if (!plan.ok) throw new HttpError(409, plan.error);
     let sel;
     try { sel = selection({}, conv); } catch { sel = { model: conv.settings?.model || prefs.model || 'default', effort: '' }; }
     // A quick answer: the lowest effort the model offers.
-    const info = catalog.find(sel.model);
+    const info = catalog.find(sel.model, rt.provider);
     const effort = info?.efforts?.includes('low') ? 'low' : '';
+    // Codex forks the thread of the newest finished reply; without one it gets the history as text.
+    const codexFrom = rt.provider === 'codex' && finished?.provider === 'codex' && finished.codexPersistent && finished.codexThreadId
+      ? { threadId: finished.codexThreadId, lastTurnId: finished.codexTurnId || null } : null;
     let entry;
     try {
       entry = side.ask(conv, {
         question, anchorId: anchor.id, resume: plan.resume, cwd: cwdOf(conv), model: sel.model, effort, progress,
+        provider: rt.provider, claudeDir: dirOf(rt.account), codex: codexFrom,
+        history: rt.provider === 'codex' && !codexFrom ? historyText(conv, finished?.id ?? null) : '',
       });
     } catch (err) {
       throw new HttpError(err.status || 409, err.message);
@@ -577,14 +752,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const userMessage = conv.messages.find((m) => m.id === body.userMessageId && m.role === 'user');
     if (!userMessage) throw new HttpError(400, '找不到要重新生成的消息');
     preflight(conv);
-    const plan = resumePlan(conv, userMessage.parentId);
-    if (!plan.ok) throw new HttpError(409, plan.error);
     const sel = selection(body, conv);
+    const plan = turnPlan(conv, userMessage.parentId, sel);
+    if (!plan.ok) throw new HttpError(409, plan.error);
     const files = (userMessage.attachments || []).map((a) => uploads.get(a.id)).filter(Boolean);
     for (const f of files) if (!(await uploads.exists(f))) throw new HttpError(400, `附件 ${f.name} 已丢失，无法重新生成`);
     const text = userMessage.parts.map((x) => x.text || '').join('');
     const content = await uploads.buildContent(text, files);
-    const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume });
+    const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry });
     await store.saveNow(conv);
     return sendJson(res, 201, { assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } });
   }
@@ -597,8 +772,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
       for (const m of msgs) {
         if (m.role !== 'assistant' || m.status === 'running' || m.status === 'stopping') continue;
         t.replies += 1;
-        if (!m.usage || m.usage.costUsd === null) { t.unrecorded += 1; continue; }
-        t.costUsd += m.usage.costUsd;
+        // Codex replies record tokens but no price (they count against the ChatGPT plan).
+        if (!m.usage || (m.usage.costUsd === null && m.provider !== 'codex')) { t.unrecorded += 1; continue; }
+        t.costUsd += m.usage.costUsd || 0;
         for (const k of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) t[k] += m.usage[k] || 0;
       }
       t.costUsd = Math.round(t.costUsd * 1e6) / 1e6;
@@ -612,15 +788,24 @@ export async function createApp(cfg = loadConfig(), log = console) {
     } catch {
       sel = { model: conv.settings?.model || prefs.model || 'default', effort: '' };
     }
-    const info = catalog.find(sel.model);
+    const rt = runtimeOf(conv);
+    const info = catalog.find(sel.model, rt.provider);
     let context = null;
     let contextError = null;
-    const plan = resumePlan(conv, leaf?.id ?? null);
-    if (!plan.ok) {
+    let plan = resumePlan(conv, leaf?.id ?? null);
+    if (rt.provider === 'codex') {
+      // Codex reports the window with every reply: the newest one on this branch is current.
+      const last = lastReply(conv, leaf?.id ?? null);
+      context = last?.provider === 'codex' ? codexContext(last) : null;
+      if (!context) contextError = '这个分支还没有 Codex 回复，发出一条消息后会显示';
+      plan = { ok: true, resume: codexThreadPlan(conv, leaf?.id ?? null).mode !== 'new' ? {} : null };
+    } else if (rt.provider !== 'claude') {
+      contextError = `${providerName(rt.provider)} 上下文统计暂不支持实时探测`;
+    } else if (!plan.ok) {
       contextError = plan.error;
     } else {
       try {
-        context = await contextProbe.get({ resume: plan.resume, model: sel.model, cwd: cwdOf(conv) });
+        context = await contextProbe.get({ resume: plan.resume, model: sel.model, cwd: cwdOf(conv), dir: dirOf(rt.account) });
       } catch (err) {
         contextError = err.message;
       }
@@ -635,6 +820,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       sessions: sessionIds.length, missing: costs.filter((c) => !c).length,
     } : null;
     return sendJson(res, 200, {
+      runtime: runtimeId(rt.provider, rt.account), provider: rt.provider,
       model: { value: sel.model, effort: sel.effort || null, displayName: info?.displayName || sel.model, resolvedModel: info?.resolvedModel || null },
       running: runs.isRunning(conv.id),
       hasSession: Boolean(plan.ok && plan.resume),
@@ -654,11 +840,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
       conv.title = title;
     }
     if (body.settings && typeof body.settings === 'object') {
-      const model = String(body.settings.model || '');
+      // Moves only this chat (from its next reply on); other chats and tasks keep their own.
+      const rt = typeof body.settings.runtime === 'string' && body.settings.runtime ? resolveRuntime(body.settings.runtime) : runtimeOf(conv);
+      if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
+      const model = String(body.settings.model || '') || defaultSel(rt.provider).model;
       const effort = body.settings.effort ? String(body.settings.effort) : null;
       let m;
-      try { m = catalog.validate(model, effort); } catch (err) { throw new HttpError(400, err.message); }
-      conv.settings = { model: m.value, effort };
+      try { m = catalog.validate(model, effort, rt.provider); } catch (err) { throw new HttpError(400, err.message); }
+      conv.settings = { provider: rt.provider, account: rt.account, model: m.value, effort };
     }
     if (typeof body.leafId === 'string') {
       if (runs.isRunning(conv.id)) throw new HttpError(409, '回复进行中，暂时不能切换分支');
@@ -1105,19 +1294,49 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (method === 'GET') return listConversations(res, url);
       if (method === 'POST') return createConversation(req, res);
     }
-    if (path === '/api/models' && method === 'GET') return sendJson(res, 200, { ...catalog.publicList(), prefs });
+    const modelsPayload = () => ({
+      ...catalog.publicList(), prefs, runtimes: runtimeList(), defaultRuntime: runtimeId(defaultRuntime().provider, defaultRuntime().account),
+    });
+    if (path === '/api/models' && method === 'GET') return sendJson(res, 200, modelsPayload());
     if (path === '/api/models/refresh' && method === 'POST') {
-      try { await catalog.refresh(); } catch (err) { throw new HttpError(502, `刷新模型列表失败：${err.message}`); }
-      return sendJson(res, 200, { ...catalog.publicList(), prefs });
+      const body = await readBody(req);
+      const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : null;
+      try { await catalog.refresh(rt?.provider); } catch (err) { throw new HttpError(502, `刷新模型列表失败：${err.message}`); }
+      return sendJson(res, 200, modelsPayload());
     }
     if (path === '/api/prefs' && method === 'PUT') {
-      // Partial update: the model picker sends model/effort, settings sends permissionMode.
+      // Partial update: the model picker sends runtime/model/effort, settings sends the rest.
+      // These are the defaults for new chats; existing chats and tasks keep their own.
       const body = await readBody(req);
+      if (typeof body.runtime === 'string' && body.runtime) {
+        const rt = resolveRuntime(body.runtime);
+        if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
+        body.provider = rt.provider;
+        if (rt.account) body.claudeAccount = rt.account;
+      }
       const next = { ...prefs };
+      if (body.provider !== undefined && body.provider !== provider()) {
+        if (!configured.includes(body.provider)) throw new HttpError(400, '没有配置这个 AI 服务');
+        const targetService = providerService(body.provider);
+        if (targetService) {
+          // A service already checked is not checked again (that costs a model call).
+          const state = targetService.availability.state === 'ready' ? targetService.availability : await targetService.check();
+          if (state.state !== 'ready') throw new HttpError(409, state.message);
+          if (!targetService.models.length) await targetService.refresh();
+        }
+        const old = provider();
+        next.providerModels = { ...(prefs.providerModels || {}), [old]: { model: prefs.model, effort: prefs.effort } };
+        next.provider = body.provider;
+        const saved = next.providerModels[body.provider];
+        const list = targetService ? targetService.models : catalog.models;
+        const choice = saved && list.find((x) => x.value === saved.model);
+        next.model = choice?.value || targetService?.defaultModel || 'default';
+        next.effort = choice?.efforts.includes(saved.effort) ? saved.effort : null;
+      }
       if (body.model !== undefined) {
         next.model = String(body.model || '');
         next.effort = body.effort ? String(body.effort) : null;
-        try { catalog.validate(next.model, next.effort); } catch (err) { throw new HttpError(400, err.message); }
+        try { catalog.validate(next.model, next.effort, next.provider || 'claude'); } catch (err) { throw new HttpError(400, err.message); }
       }
       if (body.maxRuns !== undefined) {
         const n = Number(body.maxRuns);
@@ -1137,12 +1356,28 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (body.claudeAccount !== undefined) {
         const target = claudeAccounts.find((a) => a.id === body.claudeAccount);
         if (!target) throw new HttpError(400, '没有这个 Claude 账号');
+        if (next.claudeAccount !== target.id) log.info(`新对话默认 Claude 账号改为「${target.name}」`);
         next.claudeAccount = target.id;
-        log.info(`Claude 账号切换为「${target.name}」`);
       }
+      if (next.provider !== prefs.provider) log.info(`新对话默认 AI 服务改为 ${providerName(next.provider || 'claude')}`);
       prefs = next;
       await writeJsonAtomic(prefsPath, prefs);
       return sendJson(res, 200, { prefs });
+    }
+    if (path === '/api/providers' && method === 'GET') return sendJson(res, 200, {
+      active: provider(), providers: [{ id: 'claude', name: 'Claude', active: provider() === 'claude' },
+        ...(cfg.geminiBin ? [{ id: 'gemini', name: 'Gemini · Google AI', email: cfg.geminiEmail, active: provider() === 'gemini',
+          availability: gemini.availability, webUrl: `https://gemini.google.com/app?authuser=${encodeURIComponent(cfg.geminiEmail)}` }] : []),
+        ...(cfg.codexBin ? [{ id: 'codex', name: 'Codex · ChatGPT', email: codex.account?.email || cfg.codexEmail, active: provider() === 'codex',
+          availability: codex.availability, webUrl: 'https://chatgpt.com/', webLabel: '打开 ChatGPT' }] : [])],
+    });
+    if (path === '/api/providers/gemini/check' && method === 'POST') {
+      if (!cfg.geminiBin) throw new HttpError(400, '尚未配置 Gemini');
+      return sendJson(res, 200, { availability: await gemini.check() });
+    }
+    if (path === '/api/providers/codex/check' && method === 'POST') {
+      if (!cfg.codexBin) throw new HttpError(400, '尚未配置 Codex');
+      return sendJson(res, 200, { availability: await codex.check() });
     }
     if (path === '/api/account-links' && method === 'GET') return sendJson(res, 200, { links: cfg.accountLinks || [] });
     if (path === '/api/claude-accounts' && method === 'GET') {
@@ -1152,15 +1387,22 @@ export async function createApp(cfg = loadConfig(), log = console) {
       });
     }
     if (path === '/api/account' && method === 'GET') {
+      // `runtime=` one service/account's usage; the default one's otherwise.
+      const rt = (url.searchParams.get('runtime') && resolveRuntime(url.searchParams.get('runtime'))) || defaultRuntime();
+      const force = url.searchParams.get('refresh') === '1';
       try {
-        const { account: acct, version, usage, fetchedAt } = await accountService().get({ force: url.searchParams.get('refresh') === '1' });
-        return sendJson(res, 200, { account: acct, version, usage, fetchedAt, claudeAccount: activeAccount()?.id || null });
+        if (rt.provider === 'gemini') return sendJson(res, 200, { ...(await gemini.get({ force })), provider: 'gemini', runtime: 'gemini' });
+        if (rt.provider === 'codex') return sendJson(res, 200, { ...(await codex.get({ force })), provider: 'codex', runtime: 'codex' });
+        const { account: acct, version, usage, fetchedAt } = await accountService(rt.account).get({ force });
+        return sendJson(res, 200, { account: acct, version, usage, fetchedAt, claudeAccount: rt.account, runtime: runtimeId('claude', rt.account) });
       } catch (err) {
         throw new HttpError(502, `读取账号信息失败：${err.message}`);
       }
     }
     if (path === '/api/commands' && method === 'GET') {
-      const account = accountService();
+      const rt = (url.searchParams.get('runtime') && resolveRuntime(url.searchParams.get('runtime'))) || defaultRuntime();
+      if (!FEATURES[rt.provider].commands) return sendJson(res, 200, { commands: [] });
+      const account = accountService(rt.account);
       if (!account.data) {
         try { await account.get(); } catch (err) { throw new HttpError(502, `读取指令列表失败：${err.message}`); }
       }
@@ -1404,22 +1646,29 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (runs.activeCount >= maxRuns()) throw busy('同时进行的回复已达上限');
     let conv = task.target === 'same' && task.conversationId ? store.get(task.conversationId) : null;
     if (conv && runs.isRunning(conv.id)) throw busy('目标对话正在回复中');
+    // The task's own runtime, whatever the default is now.
+    const rt = providerOfTask(task);
+    const runtime = rt && resolveRuntime(runtimeId(rt.provider, rt.account));
+    if (!runtime) throw new Error(`任务所用的 AI 服务（${rt?.provider || task.model}）在这台服务器上不可用`);
+    const body = { runtime: runtimeId(runtime.provider, runtime.account), model: task.model || '', effort: task.effort || '' };
     let plan = null;
+    let sel = null;
     if (conv) {
       const leaf = conv.messages.find((m) => m.id === conv.leafId);
-      plan = leaf?.role === 'assistant' ? resumePlan(conv, leaf.id) : null;
+      sel = selection(body, conv);
+      plan = leaf?.role === 'assistant' ? turnPlan(conv, leaf.id, sel) : null;
       if (!plan?.ok) { conv = null; plan = null; }
     }
-    if (!conv) conv = await store.create({});
+    if (!conv) conv = await store.create({ provider: runtime.provider, account: runtime.account });
     const parentId = plan ? conv.leafId : null;
-    const sel = selection({ model: task.model || '', effort: task.effort || '' }, conv);
+    if (!plan) sel = selection(body, conv);
     const userMessage = {
       id: crypto.randomUUID(), role: 'user', parentId, createdAt: new Date().toISOString(), status: 'done',
       parts: [{ type: 'text', text: task.prompt }], attachments: [], scheduledTask: { id: task.id, name: task.name },
     };
     conv.messages.push(userMessage);
     if (!conv.title) conv.title = makeTitle(`定时：${task.name}`);
-    await startTurn(conv, { parentId, userMessage, content: task.prompt, sel, resume: plan ? plan.resume : null });
+    await startTurn(conv, { parentId, userMessage, content: task.prompt, sel, resume: plan ? plan.resume : null, carry: plan?.carry || null });
     await store.saveNow(conv);
     return { conversationId: conv.id };
   };

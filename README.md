@@ -180,7 +180,9 @@ node src/server.js                # 默认监听 127.0.0.1:3400
 |---|---|---|
 | `AW_PORT` / `AW_HOST` | `3400` / `127.0.0.1` | 监听地址，建议只监听本机，由 nginx 对外 |
 | `AW_ALLOWED_HOSTS` | — | 对外的域名（逗号分隔），用于 Host 校验 |
-| `AW_CLAUDE_ACCOUNTS` | — | 你自己在这台机器上的多个 Claude 账号，可在「用量与设置 › Claude 账号」里切换，格式 `名称\|配置目录`，逗号分隔，例如 `"主账号\|~/.claude,第二个\|~/.claude-2"`（见下文） |
+| `AW_CLAUDE_ACCOUNTS` | — | 你自己在这台机器上的多个 Claude 账号，每个对话可在模型菜单里单独选用，格式 `名称\|配置目录`，逗号分隔，例如 `"主账号\|~/.claude,第二个\|~/.claude-2"`（见下文） |
+| `AW_CODEX_BIN` / `AW_CODEX_HOME` | 未启用 / `~/.config/mambabot-codex` | 官方 Codex 可执行文件及其独立配置目录；配置后可在模型菜单里给对话选用 |
+| `AW_CODEX_EMAIL` | — | 可选：校验 Codex 当前登录的 ChatGPT 邮箱，避免使用错误账号 |
 | `AW_ACCOUNT_LINKS` | — | 你的其他 MambaBot 站点，显示在「设置 › 切换站点」里，格式 `名称\|https://域名`，逗号分隔（写进 site.env 时加引号） |
 | `AW_TRUST_PROXY` / `AW_COOKIE_SECURE` | `0` | 放在 nginx 后面时都设成 `1` |
 | `AW_CLAUDE_CWD` | `~/assistant-home` | Claude 的工作目录，网页会话和你在终端里用的会话互不干扰 |
@@ -198,10 +200,16 @@ ln -s ~/.claude/projects ~/.claude-2/projects  # 若已存在，先把里面的�
 ln -s ~/.claude/skills ~/.claude-2/skills
 ```
 
-然后在 `site.env` 里写上 `AW_CLAUDE_ACCOUNTS="主账号|~/.claude,第二个|~/.claude-2"` 并重启服务。没有共用对话记录的账号会在设置里标出来。只放你本人的账号，见[账号与 Anthropic 条款](#账号与-anthropic-条款)。
+然后在 `site.env` 里写上 `AW_CLAUDE_ACCOUNTS="主账号|~/.claude,第二个|~/.claude-2"` 并重启服务。没有共用对话记录的账号会在模型菜单里标出来，用它续聊旧对话时会把可见文字带过去。
+
+**每个对话、每个定时任务各用各的服务和账号**：对话顶部的模型菜单里先选 AI 服务与账号（Claude 各账号、Codex、Gemini），再选模型，只改这一个对话。「用量与设置」里的选项只决定新对话从哪里开始；已有对话、正在进行的回复和定时任务都不跟着变。定时任务在表单里单独选服务；Claude 在对话里建的任务默认用这个对话的服务。旧版本留下的任务会按它的模型自动归属（例如 Codex 模型归到 Codex）。只放你本人的账号，见[账号与 Anthropic 条款](#账号与-anthropic-条款)。
 
 **写给 Claude 的本机说明**：在 `~/.config/assistant-web/handoff.md` 里写这台机器的情况，例如"这是一台 2 核服务器""可以用 `sudo -n`""SSH 别名 xxx 指向哪台机器"，
 每次回复都会附在 Claude 的系统提示后面。这个文件只放在你的服务器上，不进仓库。
+
+**ChatGPT / Codex 订阅**：支持官方 Codex app-server 协议（已验证 CLI 0.169.0）。先以服务用户运行 `CODEX_HOME=~/.config/mambabot-codex codex login`，通过官方 ChatGPT 授权页登录自己的账号。然后在 `site.env` 或私有的 `~/.config/assistant-web/codex.env` 中填写上表的 Codex 配置，重启服务。在设置中检查 Codex 连接，通过后在模型菜单里给对话选「Codex · ChatGPT」。MambaBot 不读取或转移浏览器 Cookie，不使用 API Key；登录凭据和续期由官方 Codex 管理。
+
+Codex 的模型、推理强度和额度从当前账号实时读取。工具授权映射到网页的允许/拒绝卡片；文件面板禁止访问 Codex 凭据目录。Codex 对话使用持久的 Codex 线程：下一条回复续接同一线程，从较早的消息分支时用 Codex 自己的 fork；`/compact` 走 Codex 的上下文压缩，`/btw` 旁路提问从线程的临时只读副本回答，`/status` 显示 Codex 报告的上下文占用，花费只记 tokens。从其他服务切到 Codex 时，第一条回复带上当前分支的可见文字，过去的图片需要重新附加。暂不支持复杂交互表单。
 
 ---
 
@@ -258,7 +266,8 @@ Node.js process that starts `claude -p` (stream-json) for each reply. It include
 - a terminal panel: run your own commands in the project directory, and see every command Claude ran in the chat with its output
 - projects: chats grouped by a server directory that is their working directory (shared files, `CLAUDE.md` and memory), with a read-only file panel (Markdown rendered, code with line numbers, images, downloads; clickable paths in replies)
 - `/compact`, `/status` (context window and spend), scheduled tasks via cron, plan usage, and an optional live BrowserOS panel with human hand-off for logins and captchas
-- switching between several of your own Claude accounts on the host (`AW_CLAUDE_ACCOUNTS`, one Claude Code config directory each, sharing `~/.claude/projects`)
+- several of your own Claude accounts on the host (`AW_CLAUDE_ACCOUNTS`, one Claude Code config directory each, sharing `~/.claude/projects`), plus optional ChatGPT/Codex and Gemini subscriptions through their official CLIs
+- every chat and every scheduled task keeps its own service, account and model: the model menu moves one chat, the Settings default only applies to new chats; Codex chats keep native threads with resume, fork, `/compact`, `/btw` and `/status`
 
 Quick start: `node src/server.js`, then log in with the secret in `~/.config/assistant-web/initial-login-secret`.
 For long-running and public deployments, see `scripts/serve.sh`, `deploy/site.env.example` and `deploy/nginx.example.conf`;

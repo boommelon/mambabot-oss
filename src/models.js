@@ -9,7 +9,7 @@ import { claudeEnv } from './claude-accounts.js';
 
 const PROBE_TIMEOUT_MS = 20000;
 const REFRESH_MS = 6 * 60 * 60 * 1000;
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
 export function normalizeModels(list) {
   if (!Array.isArray(list)) return [];
@@ -30,6 +30,9 @@ export class ModelCatalog {
     Object.assign(this, { cfg, log, spawnImpl });
     // Config directory of the Claude account to run as (see claude-accounts.js); set by the server.
     this.claudeDir = () => undefined;
+    this.provider = () => 'claude';
+    this.gemini = null;
+    this.codex = null;
     this.path = join(cfg.dataDir, 'models.json');
     this.models = [];
     this.fetchedAt = null;
@@ -61,25 +64,37 @@ export class ModelCatalog {
     }
   }
 
-  find(value) {
-    return this.models.find((m) => m.value === value) || null;
+  /** `provider` defaults to the one new chats use; every chat and task names its own. */
+  find(value, provider = this.provider()) {
+    return this.modelsFor(provider).find((m) => m.value === value) || null;
   }
 
+  modelsFor(provider = this.provider()) { return provider !== 'claude' ? this[provider]?.models || [] : this.models; }
+
+  currentModels() { return this.modelsFor(); }
+
   /** Throws a user-facing message when the selection cannot be honoured. */
-  validate(model, effort) {
-    if (!this.models.length) throw new Error('模型列表尚未加载，请稍后重试');
-    const m = this.find(model);
+  validate(model, effort, provider = this.provider()) {
+    if (!this.modelsFor(provider).length) throw new Error('模型列表尚未加载，请稍后重试');
+    const m = this.find(model, provider);
     if (!m) throw new Error('所选模型当前不可用，请重新选择');
     if (effort && !m.efforts.includes(effort)) throw new Error(`${m.displayName} 不支持这个推理强度`);
     return m;
   }
 
-  publicList() {
-    return { models: this.models, fetchedAt: this.fetchedAt };
+  /** The configured service whose list has this model (Claude first), or null. */
+  providerOf(model) {
+    if (!model) return null;
+    return ['claude', 'codex', 'gemini'].find((p) => this.modelsFor(p).some((m) => m.value === model)) || null;
+  }
+
+  publicList(provider = this.provider()) {
+    return { models: this.modelsFor(provider), fetchedAt: provider !== 'claude' ? this[provider]?.fetchedAt : this.fetchedAt };
   }
 
   /** Starts a CLI just long enough to answer `initialize`; no model call is made. */
-  refresh() {
+  refresh(provider = this.provider()) {
+    if (provider !== 'claude') return this[provider].refresh().then(() => this.publicList(provider));
     if (this.probing) return this.probing;
     this.probing = new Promise((resolve, reject) => {
       const child = this.spawnImpl(this.cfg.claudeBin, [
@@ -95,7 +110,7 @@ export class ModelCatalog {
         clearTimeout(timer);
         child.stdin.end();
         child.kill('SIGTERM');
-        if (err) reject(err); else resolve(this.publicList());
+        if (err) reject(err); else resolve(this.publicList('claude'));
       };
       const timer = setTimeout(() => finish(new Error('探测超时')), PROBE_TIMEOUT_MS);
       child.on('error', finish);

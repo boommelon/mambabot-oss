@@ -116,7 +116,7 @@ function renderSettings() {
   // current account's CLI cannot answer.
   const claudeSlot = el('div');
   body.append(claudeSlot);
-  renderClaudeAccounts(claudeSlot);
+  renderProviders(claudeSlot);
   const usage = section('用量', stamp, refresh);
   if (error) usage.append(el('p', 'sheet-error', `读取失败：${error}`));
   if (!data && !error) usage.append(el('p', 'sheet-muted', '正在读取…'));
@@ -140,7 +140,9 @@ function renderSettings() {
   }
   if (data?.usage.available) {
     const xu = data.usage.extraUsage;
-    usage.append(el('p', 'sheet-muted', xu.enabled
+    usage.append(el('p', 'sheet-muted', data.provider === 'codex'
+      ? '额度来自当前 ChatGPT 账号；此处不会修改套餐或开通独立 API 计费。'
+      : xu.enabled
       ? `额外用量：已开启${xu.utilization !== null ? `，已用 ${xu.utilization}%` : ''}`
       : '额外用量：未开启（额度用完后会暂停，等重置，不会额外扣费）'));
   }
@@ -167,9 +169,13 @@ function renderSettings() {
 
   const about = section('关于');
   const dl2 = el('dl', 'kv');
-  if (data?.version) dl2.append(el('dt', '', 'Claude Code'), el('dd', '', data.version));
+  if (data?.version) dl2.append(el('dt', '', data.provider === 'codex' ? 'Codex CLI' : data.provider === 'gemini' ? 'Google CLI' : 'Claude Code'), el('dd', '', data.version));
   dl2.append(el('dt', '', '网址'), el('dd', '', location.host));
-  about.append(dl2, el('p', 'sheet-muted', '用量和账号直接读取自 Claude Code（与终端里的 /usage 相同），读取不会调用模型，也不消耗额度。'));
+  about.append(dl2, el('p', 'sheet-muted', data?.provider === 'codex'
+    ? '通过官方 Codex app-server 使用 ChatGPT 账号，账号与额度直接读取自 Codex。'
+    : data?.provider === 'gemini'
+    ? '通过 Google 官方 Antigravity CLI 使用 Gemini。这里不显示尚未接入的套餐剩余额度。'
+    : '用量和账号直接读取自 Claude Code（与终端里的 /usage 相同），读取不会调用模型，也不消耗额度。'));
   // Fixed slot so the async share list cannot land out of order across re-renders.
   const sharesSlot = el('div');
   body.append(sharesSlot, about);
@@ -275,8 +281,8 @@ export async function exportMarkdown(id) {
 const PERM_OPTIONS = [
   ['manual', '逐条确认', '每个需要授权的操作都弹出卡片，由你允许或拒绝。最稳妥，也最费事。'],
   ['acceptEdits', '自动允许改文件', '读写、编辑文件直接放行；运行命令、联网等其他操作仍需你确认。'],
-  ['auto', '自动判断', '由 Claude Code 判断风险：常规操作直接执行，拿不准的仍会弹卡片问你。'],
-  ['bypassPermissions', '完全放行', '所有操作直接执行，包括用 sudo 以 root 运行的命令。只有 Claude Code 自带的少数安全检查（比如 cd 之后写文件、进程替换）仍会弹卡片，助理会尽量避开这些写法。'],
+  ['auto', '自动判断', '由当前 AI 服务判断风险：常规操作直接执行，拿不准的仍会弹卡片问你。'],
+  ['bypassPermissions', '完全放行', '工具和命令直接执行，不逐条确认。删除数据、修改系统配置和对外发送等操作，助理仍须先征得你的明确同意。'],
 ];
 
 function permissionSection() {
@@ -403,19 +409,23 @@ function runSection() {
 
 /* ================= model labels ================= */
 
-const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
-const findModel = (value) => h.models().find((m) => m.value === value) || null;
+const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra' };
+const runtimeOf = (id) => h.runtimes().find((r) => r.id === id) || null;
+const taskRuntime = (t) => (t?.provider ? (t.provider === 'claude' && t.account ? `claude:${t.account}` : t.provider) : null);
+const findModel = (value, rt = null) => (rt ? runtimeOf(rt)?.models || [] : h.models()).find((m) => m.value === value) || null;
 
-/** What a task will actually run with; null fields follow the owner's current default. */
-function selText(model, effort) {
-  const prefs = h.prefs();
-  const m = findModel(model || prefs.model || 'default');
-  const name = m?.displayName || model || prefs.model || 'default';
-  const eff = effort || (model ? null : prefs.effort);
+/** What a task will actually run with; null model/effort follow its service's default. */
+function selText(model, effort, rt = null) {
+  const r = rt ? runtimeOf(rt) : null;
+  const def = r ? r.defaultModel : h.prefs();
+  const m = findModel(model || def?.model || 'default', rt);
+  const name = m?.displayName || model || def?.model || 'default';
+  const eff = effort || (model ? null : def?.effort);
   const effText = eff ? (EFFORT_LABEL[eff] || eff) : '模型默认强度';
-  if (model) return `${name} · ${effText}`;
-  if (effort) return `默认模型（当前 ${name}）· ${effText}`;
-  return `跟随默认（当前 ${name} · ${effText}）`;
+  const where = r && h.runtimes().length > 1 ? `${r.name} · ` : '';
+  if (model) return `${where}${name} · ${effText}`;
+  if (effort) return `${where}默认模型（当前 ${name}）· ${effText}`;
+  return `${where}跟随默认（当前 ${name} · ${effText}）`;
 }
 
 /* ================= sharing ================= */
@@ -479,6 +489,71 @@ export async function openShare(convId) {
   }
 }
 
+async function renderProviders(container) {
+  try {
+    const { providers, active } = await h.api('/api/providers');
+    if (providers.length > 1) {
+      const sec = section('新对话默认的 AI 服务');
+      const group = el('div', 'perm-list');
+      group.setAttribute('role', 'radiogroup');
+      group.setAttribute('aria-label', 'AI 服务与账号');
+      for (const p of providers) {
+        const opt = el('label', 'perm-opt');
+        const input = el('input');
+        input.type = 'radio'; input.name = 'ai-provider'; input.value = p.id; input.checked = p.active;
+        input.disabled = Boolean(p.availability && p.availability.state !== 'ready');
+        input.dataset.available = String(!input.disabled);
+        const text = el('span', 'perm-text');
+        text.append(el('span', 'perm-label', p.name), el('span', 'perm-desc', p.email || '保留现有 Claude 账号'));
+        opt.append(input, text); group.append(opt);
+        if (p.availability) {
+          const status = el('p', 'sheet-muted', p.availability.message);
+          status.setAttribute('role', 'status');
+          group.append(status);
+          const actions = el('div', 'sheet-section-head');
+          const label = p.id === 'codex' ? 'Codex' : 'Gemini';
+          const check = button(`检查 ${label} 连接`, 'link-btn', async () => {
+            check.disabled = true;
+            check.textContent = '检查中…';
+            try {
+              const result = await h.api(`/api/providers/${p.id}/check`, { method: 'POST', body: {} });
+              h.toast(result.availability.message);
+              renderSettings();
+            } catch (err) {
+              check.disabled = false; check.textContent = `检查 ${label} 连接`;
+              if (err.status !== 401) h.toast(err.message);
+            }
+          });
+          const web = el('a', 'link-btn', p.webLabel || `打开 ${label} 网页`);
+          web.href = p.webUrl; web.target = '_blank'; web.rel = 'noopener noreferrer';
+          actions.append(check, web); group.append(actions);
+        }
+        input.addEventListener('change', async () => {
+          if (!input.checked) return;
+          group.querySelectorAll('input').forEach((x) => { x.disabled = true; });
+          try {
+            const { prefs } = await h.api('/api/prefs', { method: 'PUT', body: { provider: p.id } });
+            h.setPrefs(prefs);
+            await h.reloadModels();
+            h.toast(`新对话将默认使用 ${p.name}；已有对话和定时任务不变`);
+            loadAccount(false);
+          } catch (err) {
+            input.checked = false;
+            const old = group.querySelector(`input[value="${CSS.escape(active)}"]`);
+            if (old) old.checked = true;
+            group.querySelectorAll('input').forEach((x) => { x.disabled = x.dataset.available !== 'true'; });
+            if (err.status !== 401) h.toast(err.message);
+            loadAccount(false);
+          }
+        });
+      }
+      sec.append(group, el('p', 'sheet-muted', '这里只决定新对话从哪个服务开始。每个对话、每个定时任务都固定在自己的服务和账号上，切换这里不会改动它们，正在进行的回复也不受影响。要让某个对话换服务，在对话顶部的模型菜单里改，只影响那一个对话；跨服务续聊时会把当前分支的可见文字带过去。Codex 支持旁路提问和上下文压缩，Gemini 暂不支持。'));
+      container.append(sec);
+    }
+  } catch { /* Older servers only have Claude accounts. */ }
+  await renderClaudeAccounts(container);
+}
+
 async function renderClaudeAccounts(container) {
   let accounts;
   try {
@@ -487,10 +562,10 @@ async function renderClaudeAccounts(container) {
     return;
   }
   if (accounts.length < 2) return;
-  const sec = section('Claude 账号');
+  const sec = section('新对话默认的 Claude 账号');
   const group = el('div', 'perm-list');
   group.setAttribute('role', 'radiogroup');
-  group.setAttribute('aria-label', 'Claude 账号');
+  group.setAttribute('aria-label', '新对话默认的 Claude 账号');
   for (const a of accounts) {
     const opt = el('label', 'perm-opt');
     const r = el('input');
@@ -500,14 +575,14 @@ async function renderClaudeAccounts(container) {
     r.checked = a.active;
     const text = el('span', 'perm-text');
     text.append(el('span', 'perm-label', a.name), el('span', 'perm-desc', a.sharedHistory
-      ? a.id : `${a.id}：没有共享对话记录，切换到它后，之前的对话无法接着聊`));
+      ? a.id : `${a.id}：没有共享对话记录和记忆，用它续聊旧对话时会把可见文字带过去`));
     opt.append(r, text);
     r.addEventListener('change', async () => {
       if (!r.checked) return;
       group.querySelectorAll('input').forEach((x) => { x.disabled = true; });
       try {
         await h.api('/api/prefs', { method: 'PUT', body: { claudeAccount: a.id } });
-        h.toast(`已切换到“${a.name}”，从下一条回复开始生效`);
+        h.toast(`新的 Claude 对话将默认使用“${a.name}”；已有对话和定时任务不变`);
         loadAccount(false);
       } catch (err) {
         if (err.status !== 401) h.toast(err.message);
@@ -518,7 +593,7 @@ async function renderClaudeAccounts(container) {
     });
     group.append(opt);
   }
-  sec.append(group, el('p', 'sheet-muted', '都是你自己的 Claude 账号，各自用 claude 的 /login 登录。对所有对话和定时任务生效；正在进行的回复继续用原来的账号。下面的用量和账号信息显示的是当前账号。'));
+  sec.append(group, el('p', 'sheet-muted', '都是你自己的 Claude 账号，各自用 claude 的 /login 登录，共用同一份记忆和对话记录。这里只决定新对话用哪个账号；已有对话和定时任务各自保持原来的账号，可在对话的模型菜单里单独改。下面的用量和账号信息显示的是默认账号。'));
   container.append(sec);
 }
 
@@ -674,7 +749,7 @@ function taskCard(t) {
     meta.append(el('span', '', '还没有运行过'));
   }
   meta.append(el('span', '', t.target === 'same' ? '· 写入同一个对话' : '· 每次新建对话'));
-  const modelLine = el('p', 'task-model', `模型：${selText(t.model, t.effort)}`);
+  const modelLine = el('p', 'task-model', `模型：${selText(t.model, t.effort, taskRuntime(t))}`);
 
   const actions = el('div', 'task-actions');
   actions.append(
@@ -846,28 +921,41 @@ function taskForm(t) {
   }
   sched.append(seg, detail, preview);
 
-  // model + effort + target + enabled
-  const prefs = h.prefs();
-  const defModel = findModel(prefs.model || 'default');
+  // runtime + model + effort + target + enabled. A task keeps its own service and account.
+  const runtimes = h.runtimes();
+  const runtime = el('select');
+  for (const r of runtimes) { const o = el('option', '', r.available ? r.name : `${r.name}（${r.message || '不可用'}）`); o.value = r.id; runtime.append(o); }
+  runtime.value = (taskRuntime(t) && runtimeOf(taskRuntime(t)) ? taskRuntime(t) : null) || h.currentRuntime()?.id || h.defaultRuntime() || runtimes[0]?.id || '';
   const model = el('select');
-  const def = el('option', '', `跟随默认（当前 ${defModel?.displayName || prefs.model || 'default'}）`);
-  def.value = '';
-  model.append(def);
-  for (const m of h.models()) { const o = el('option', '', m.displayName); o.value = m.value; model.append(o); }
-  model.value = t?.model || '';
   const effort = el('select');
+  const defOf = () => runtimeOf(runtime.value)?.defaultModel || h.prefs();
+  const fillModels = (keep) => {
+    const r = runtimeOf(runtime.value);
+    const list = r ? r.models : h.models();
+    const dm = findModel(defOf().model || 'default', r ? runtime.value : null);
+    model.replaceChildren();
+    const def = el('option', '', `跟随默认（当前 ${dm?.displayName || defOf().model || 'default'}）`);
+    def.value = '';
+    model.append(def);
+    for (const m of list) { const o = el('option', '', m.displayName); o.value = m.value; model.append(o); }
+    model.value = list.some((m) => m.value === keep) ? keep : '';
+  };
   const fillEffort = (keep) => {
-    const m = model.value ? findModel(model.value) : defModel;
+    const rt = runtimeOf(runtime.value) ? runtime.value : null;
+    const m = model.value ? findModel(model.value, rt) : findModel(defOf().model || 'default', rt);
     const levels = m?.efforts || [];
     effort.replaceChildren();
-    const d = el('option', '', model.value ? '模型默认' : `跟随默认（当前 ${prefs.effort ? EFFORT_LABEL[prefs.effort] : '模型默认'}）`);
+    const de = defOf().effort;
+    const d = el('option', '', model.value ? '模型默认' : `跟随默认（当前 ${de ? EFFORT_LABEL[de] : '模型默认'}）`);
     d.value = '';
     effort.append(d);
     for (const e of levels) { const o = el('option', '', EFFORT_LABEL[e] || e); o.value = e; effort.append(o); }
     effort.value = levels.includes(keep) ? keep : '';
     effort.disabled = !levels.length;
   };
+  fillModels(t?.model || '');
   fillEffort(t?.effort || '');
+  runtime.addEventListener('change', () => { fillModels(model.value); fillEffort(effort.value); });
   model.addEventListener('change', () => fillEffort(effort.value));
 
   const target = el('fieldset', 'radios');
@@ -899,12 +987,14 @@ function taskForm(t) {
   form.append(
     el('h3', 'sheet-h', t ? '编辑定时任务' : '新建定时任务'),
     field('名称', name, 'task-name'), field('指令', prompt, 'task-prompt'), sched,
+    ...(runtimes.length > 1 ? [field('AI 服务与账号', runtime, 'task-runtime')] : []),
     field('模型', model, 'task-model'), field('推理强度', effort, 'task-effort'), target, enabledLab, err, actions,
   );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const body = {
       name: name.value, prompt: prompt.value, cron: toCron(s), enabled: enabled.checked,
+      ...(runtime.value ? { runtime: runtime.value } : {}),
       model: model.value || null, effort: effort.value || null, target: form.querySelector('input[name="task-target"]:checked')?.value || 'new',
     };
     save.disabled = true;
@@ -979,7 +1069,7 @@ function renderStatusSheet() {
   refresh.disabled = loading;
   const ctxSec = section('上下文', el('span', 'sheet-meta', data ? `更新于 ${when(data.fetchedAt)}` : ''), refresh);
   if (error) ctxSec.append(el('p', 'sheet-error', `读取失败：${error}`));
-  if (!data && !error) ctxSec.append(el('p', 'sheet-muted', '正在读取…（会短暂启动一次 Claude Code，不调用模型）'));
+  if (!data && !error) ctxSec.append(el('p', 'sheet-muted', h.currentRuntime()?.provider === 'claude' || !h.currentRuntime() ? '正在读取…（会短暂启动一次 Claude Code，不调用模型）' : '正在读取…'));
   const ctx = data?.context;
   if (data && !ctx) ctxSec.append(el('p', 'sheet-error', `拿不到上下文数据：${data.contextError || '未知原因'}`));
   if (ctx) {
@@ -1019,7 +1109,7 @@ function renderStatusSheet() {
     $('status-dialog').close();
     h.sendCommand('/compact');
   }, 'collapse');
-  compact.disabled = !canCompact;
+  compact.disabled = !canCompact || data?.provider === 'gemini';
   compactRow.append(compact, el('span', 'sheet-muted', '把较早的对话总结成摘要，释放上下文空间。也可以在输入框发送 /compact，后面可以跟上要保留的重点。'));
   ctxSec.append(compactRow);
   body.append(ctxSec);
@@ -1032,14 +1122,17 @@ function renderStatusSheet() {
       dl.append(el('dt', '', '本对话累计'), el('dd', '', `${usd(cli.costUsd)}（含所有分支）`));
     }
     const recorded = branch.replies - branch.unrecorded;
-    dl.append(el('dt', '', '当前分支'), el('dd', '', recorded ? `${usd(branch.costUsd)}（${recorded} 条回复有记录）` : '暂无逐条记录'));
+    const codexChat = data.provider === 'codex';
+    dl.append(el('dt', '', '当前分支'), el('dd', '', recorded ? (codexChat && !branch.costUsd ? `${recorded} 条回复有记录` : `${usd(branch.costUsd)}（${recorded} 条回复有记录）`) : '暂无逐条记录'));
     if (recorded) dl.append(el('dt', '', '当前分支 tokens'), el('dd', '', `输入 ${tokens(branch.inputTokens)} · 输出 ${tokens(branch.outputTokens)} · 缓存读 ${tokens(branch.cacheReadTokens)} · 缓存写 ${tokens(branch.cacheWriteTokens)}`));
     spendSec.append(dl);
     if (cli && cli.missing < cli.sessions) {
       spendSec.append(el('p', 'sheet-muted', `“本对话累计”是 Claude Code 在会话记录里记下的总数（与终端 /cost 同源）${cli.missing ? `，有 ${cli.missing} 个会话记录缺失，未计入` : ''}。`));
     }
     if (branch.unrecorded) spendSec.append(el('p', 'sheet-muted', `当前分支有 ${branch.unrecorded} 条回复生成于逐条记录上线之前，没有单独的花费，未计入“当前分支”。`));
-    spendSec.append(el('p', 'sheet-muted', '金额是 Claude Code 按 API 标价折算的等价费用。用订阅账号登录时不按这个金额扣费，实际消耗看套餐额度。'));
+    spendSec.append(el('p', 'sheet-muted', codexChat
+      ? 'Codex 回复按 ChatGPT 套餐额度消耗，只记录 tokens，不折算金额。'
+      : '金额是 Claude Code 按 API 标价折算的等价费用。用订阅账号登录时不按这个金额扣费，实际消耗看套餐额度。'));
     spendSec.append(button('查看套餐用量', 'link-btn', () => { $('status-dialog').close(); openSettings(); }));
   } else {
     spendSec.append(el('p', 'sheet-muted', error ? '—' : '正在读取…'));
@@ -1051,15 +1144,16 @@ function renderStatusSheet() {
 
 // Handled by the page: each web reply is its own CLI process, so session settings like
 // /model or /effort would not outlive that one reply.
+// `needs`: a feature of the chat's service (runtimes in /api/models); hidden where it is missing.
 const WEB_COMMANDS = [
   { name: 'new', description: '新建对话', run: () => h.newChat() },
   { name: 'clear', description: '开始新对话（网页端每个对话的上下文相互独立）', run: () => h.newChat() },
   { name: 'model', description: '选择模型和推理强度', run: () => h.openModelPop() },
   { name: 'effort', description: '调整推理强度', run: () => h.openModelPop() },
-  { name: 'btw', argumentHint: '<问题>', description: '旁路提问：在右侧“提问”面板马上回答，不打断正在进行的任务，也不进入对话上下文', run: () => h.setComposer('/btw ') },
-  { name: 'compact', description: '压缩当前对话的上下文（总结较早的内容，释放空间）', run: () => h.sendCommand('/compact') },
+  { name: 'btw', argumentHint: '<问题>', description: '旁路提问：在右侧“提问”面板马上回答，不打断正在进行的任务，也不进入对话上下文', needs: 'btw', run: () => h.setComposer('/btw ') },
+  { name: 'compact', description: '压缩当前对话的上下文（总结较早的内容，释放空间）', needs: 'compact', run: () => h.sendCommand('/compact') },
   { name: 'status', description: '查看上下文占用、最大上下文和本对话花费', run: () => openStatus() },
-  { name: 'context', description: '同 /status：上下文占用明细', run: () => openStatus() },
+  { name: 'context', description: '同 /status：上下文占用明细', needs: 'context', run: () => openStatus() },
   { name: 'cost', description: '同 /status：本对话花费', run: () => openStatus() },
   { name: 'usage', description: '查看用量、重置时间和账号', run: () => openSettings() },
   { name: 'tasks', description: '查看和管理定时任务', run: () => openTasks() },
@@ -1074,25 +1168,30 @@ const HIDDEN = new Set([
   'workflow-launch-exec', 'remote-workflow', 'import', 'heap',
 ]);
 
-const palette = { cli: null, loading: false, items: [], active: 0, open: false };
+const palette = { cli: null, cliFor: null, loading: false, items: [], active: 0, open: false };
 
+/** The CLI's own commands for the chat's runtime (Claude accounts each have theirs). */
 async function loadCommands() {
-  if (palette.cli || palette.loading) return;
+  const rt = h.currentRuntime()?.id || '';
+  if ((palette.cli && palette.cliFor === rt) || palette.loading) return;
   palette.loading = true;
   try {
-    palette.cli = (await h.api('/api/commands')).commands;
+    palette.cli = (await h.api(`/api/commands${rt ? `?runtime=${encodeURIComponent(rt)}` : ''}`)).commands;
   } catch {
     palette.cli = [];
   } finally {
+    palette.cliFor = rt;
     palette.loading = false;
     updatePalette();
   }
 }
 
 function allCommands() {
+  const features = h.currentRuntime()?.features;
+  const webCommands = WEB_COMMANDS.filter((c) => !c.needs || !features || features[c.needs]);
   const web = new Set(WEB_COMMANDS.map((c) => c.name));
   const cli = (palette.cli || []).filter((c) => !HIDDEN.has(c.name) && !web.has(c.name));
-  return [...WEB_COMMANDS.map((c) => ({ ...c, web: true })), ...cli];
+  return [...webCommands.map((c) => ({ ...c, web: true })), ...cli];
 }
 
 function query() {
@@ -1104,7 +1203,7 @@ function updatePalette() {
   const q = query();
   const pop = $('slash-pop');
   if (q === null) { closePalette(); return; }
-  if (!palette.cli) loadCommands();
+  if (!palette.cli || palette.cliFor !== (h.currentRuntime()?.id || '')) loadCommands();
   const all = allCommands();
   const starts = all.filter((c) => c.name.toLowerCase().startsWith(q));
   const contains = all.filter((c) => !c.name.toLowerCase().startsWith(q) && (c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q)));

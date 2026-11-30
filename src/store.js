@@ -54,7 +54,10 @@ export class ConversationStore {
     const now = new Date().toISOString();
     const conv = {
       id: randomUUID(), version: 2, title: '', createdAt: now, updatedAt: now,
-      settings: { model: settings.model || null, effort: settings.effort || null },
+      settings: {
+        ...(settings.provider ? { provider: settings.provider, account: settings.account || null } : {}),
+        model: settings.model || null, effort: settings.effort || null,
+      },
       leafId: null, tips: {}, messages: [],
     };
     this.items.set(conv.id, conv);

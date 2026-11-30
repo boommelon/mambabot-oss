@@ -30,7 +30,7 @@ export class HostFiles {
     const home = homedir();
     this.cfg = cfg;
     this.denied = [
-      cfg.configDir, cfg.dataDir, join(home, '.ssh'), join(home, '.claude'), join(home, '.config', 'gh'),
+      cfg.configDir, cfg.dataDir, cfg.geminiDir, cfg.codexHome, join(home, '.codex'), join(home, '.gemini'), join(home, '.ssh'), join(home, '.claude'), join(home, '.config', 'gh'),
       join(home, '.config', 'gcloud'), join(home, '.mozilla'), join(home, '.config', 'google-chrome'), join(home, '.config', 'chromium'),
       join(home, '.config', 'BrowserOS'), join(home, '.local', 'share', 'keyrings'),
       ...(cfg.browserProfile ? [cfg.browserProfile] : []),

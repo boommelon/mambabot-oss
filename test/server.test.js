@@ -111,7 +111,7 @@ test('message streams through Claude and is persisted; next turn resumes the ses
   assert.equal(textOf(r2.events), `resume=${first.sessionId} at= fork=false model=haiku effort=low mode=auto prompt=stdio`);
   assert.ok(r2.events.some((e) => e.type === 'meta' && e.modelUsed === 'claude-haiku-5-5'));
   const conv2 = (await request(ctx.port, 'GET', `/api/conversations/${id}`, { cookie })).json.conversation;
-  assert.deepEqual(conv2.settings, { model: 'haiku', effort: 'low' });
+  assert.deepEqual(conv2.settings, { provider: 'claude', account: null, model: 'haiku', effort: 'low' });
   assert.equal(conv2.messages.at(-1).modelUsed, 'claude-haiku-5-5');
 });
 
@@ -334,6 +334,28 @@ test('a reply waiting on background tasks still takes follow-ups and ends after 
   assert.equal(reply.parts[1].undelivered, undefined);
   assert.deepEqual(reply.parts.filter((p) => p.type === 'text').map((p) => p.text), ['waiting', 'echo:echo 还在吗', 'woke']);
   assert.equal(reply.background, undefined);
+});
+
+test('a late task list after result does not close the original follow-up channel', async () => {
+  const id = await newConversation();
+  const { run, assistantMessage } = await send(id, 'late-background');
+  let posted;
+  const { events } = await readEvents(ctx.port, eventsPath(id, run), cookie, (ev) => {
+    if (ev.type === 'meta' && ev.background === 1 && !posted) {
+      posted = request(ctx.port, 'POST', `/api/conversations/${id}/followups`, { body: { text: 'echo progress' }, cookie });
+    }
+  });
+  const res = await posted;
+  assert.equal(res?.status, 201, res?.text);
+  assert.equal(finalStatus(events), 'done');
+  const conv = (await request(ctx.port, 'GET', `/api/conversations/${id}`, { cookie })).json.conversation;
+  assert.equal(conv.messages.length, 2);
+  const reply = conv.messages.find((m) => m.id === assistantMessage.id);
+  const delivered = reply.parts.filter((p) => p.type === 'followup');
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].id, res.json.followup.id);
+  assert.equal(delivered[0].undelivered, undefined);
+  assert.ok(reply.parts.some((p) => p.type === 'text' && p.text === 'echo:echo progress'));
 });
 
 test('a follow-up still queued when the reply is stopped is kept as undelivered', async () => {

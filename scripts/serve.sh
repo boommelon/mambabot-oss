@@ -11,6 +11,11 @@ SITE_ENV=${AW_SITE_ENV:-$HOME/.config/assistant-web/site.env}
 PREVIEW=${AW_PREVIEW:-0}
 # shellcheck disable=SC1090
 [ -f "$SITE_ENV" ] && . "$SITE_ENV"
+GEMINI_ENV=${AW_GEMINI_ENV:-$HOME/.config/assistant-web/gemini.env}
+[ -f "$GEMINI_ENV" ] && . "$GEMINI_ENV"
+CODEX_ENV=${AW_CODEX_ENV:-$HOME/.config/assistant-web/codex.env}
+# shellcheck disable=SC1090
+[ -f "$CODEX_ENV" ] && . "$CODEX_ENV"
 NODE=${NODE:-$(command -v node)}
 DATA=${AW_DATA_DIR:-$HOME/.local/share/assistant-web}
 PORT=${AW_PORT:-3400}
@@ -28,6 +33,9 @@ while :; do
     LANG=C.UTF-8 NODE_ENV=production TZ="${TZ:-UTC}" \
     AW_HOST="${AW_HOST:-127.0.0.1}" AW_PORT="$PORT" AW_DATA_DIR="$DATA" \
     AW_CONFIG_DIR="${AW_CONFIG_DIR:-$HOME/.config/assistant-web}" AW_CLAUDE_CWD="${AW_CLAUDE_CWD:-$HOME/assistant-home}" \
+    AW_GEMINI_BIN="${AW_GEMINI_BIN:-}" AW_GEMINI_DIR="${AW_GEMINI_DIR:-$HOME/.config/mambabot-antigravity}" \
+    AW_GEMINI_EMAIL="${AW_GEMINI_EMAIL:-}" AW_GEMINI_PLAN="${AW_GEMINI_PLAN:-}" \
+    AW_CODEX_BIN="${AW_CODEX_BIN:-}" AW_CODEX_HOME="${AW_CODEX_HOME:-$HOME/.config/mambabot-codex}" AW_CODEX_EMAIL="${AW_CODEX_EMAIL:-}" \
     AW_ALLOWED_HOSTS="${AW_ALLOWED_HOSTS:-}" AW_ACCOUNT_LINKS="${AW_ACCOUNT_LINKS:-}" AW_CLAUDE_ACCOUNTS="${AW_CLAUDE_ACCOUNTS:-}" AW_TRUST_PROXY="${AW_TRUST_PROXY:-0}" AW_COOKIE_SECURE="${AW_COOKIE_SECURE:-0}" \
     AW_BROWSER_BIN="${AW_BROWSER_BIN:-}" AW_BROWSER_PROFILE="${AW_BROWSER_PROFILE:-}" AW_BROWSER="${AW_BROWSER:-1}" \
     AW_REMOTE_IMAGES_FAKE_IP="${AW_REMOTE_IMAGES_FAKE_IP:-0}" AW_REMOTE_MAX_MB="${AW_REMOTE_MAX_MB:-20}" \

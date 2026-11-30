@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { runtimeId } from './runtimes.js';
 
 // Scheduled tasks owned by this app. Claude Code's own CronCreate lives only as long as one
 // CLI process, and every web reply is its own short-lived process, so tasks are kept here:
@@ -164,19 +165,31 @@ export class TaskScheduler {
       if (!nextRun(out.cron, this.now())) throw new Error('这个时间表达式永远不会触发');
     }
     if (input.enabled !== undefined) out.enabled = Boolean(input.enabled);
-    // Model and effort can change independently; null means "the owner's default".
+    // The task's own service and account (runtimes.js): kept when the owner switches defaults.
+    if (input.runtime !== undefined && input.runtime !== null) {
+      const rt = this.resolveRuntime ? this.resolveRuntime(input.runtime) : null;
+      if (!rt) throw new Error('没有这个 AI 服务或账号');
+      Object.assign(out, rt);
+    }
+    // Model and effort can change independently; null means "the service's default".
     if (input.model !== undefined) out.model = input.model ? String(input.model) : null;
     if (input.effort !== undefined) out.effort = input.effort ? String(input.effort) : null;
-    if (out.model !== undefined || out.effort !== undefined) {
-      const model = out.model !== undefined ? out.model : existing?.model ?? null;
+    if (out.model !== undefined || out.effort !== undefined || out.provider !== undefined) {
+      const provider = out.provider ?? existing?.provider ?? null;
+      let model = out.model !== undefined ? out.model : existing?.model ?? null;
       const effort = out.effort !== undefined ? out.effort : existing?.effort ?? null;
+      // Another service without a model named: the old one belongs to the old service.
+      if (input.model === undefined && model && out.provider !== undefined && out.provider !== existing?.provider) {
+        model = null;
+        out.model = null;
+      }
       try {
-        this.validateModel?.(model, effort);
+        this.validateModel?.(model, effort, provider);
       } catch (err) {
         // A new model that lacks the old effort level: drop the stale level instead of failing.
         if (input.effort !== undefined || !effort) throw err;
         out.effort = null;
-        this.validateModel?.(model, null);
+        this.validateModel?.(model, null, provider);
       }
     }
     if (input.target !== undefined) {
@@ -185,13 +198,15 @@ export class TaskScheduler {
     return out;
   }
 
-  async create(input, createdBy = 'owner') {
+  /** @param origin  runtime id used when the input names none (the chat that asked, else the default) */
+  async create(input, createdBy = 'owner', origin = null) {
     if (this.tasks.length >= MAX_TASKS) throw new Error(`最多 ${MAX_TASKS} 个定时任务`);
-    const fields = this.clean(input);
+    const fields = this.clean({ ...input, runtime: input.runtime ?? origin ?? this.defaultRuntime?.() ?? null });
     const now = this.now().toISOString();
     const task = {
       id: randomUUID(), name: fields.name, prompt: fields.prompt, cron: fields.cron,
-      enabled: fields.enabled ?? true, model: fields.model ?? null, effort: fields.effort ?? null,
+      enabled: fields.enabled ?? true, provider: fields.provider ?? 'claude', account: fields.account ?? null,
+      model: fields.model ?? null, effort: fields.effort ?? null,
       target: fields.target ?? 'new', conversationId: null, createdBy, createdAt: now, updatedAt: now,
       lastRunAt: null, lastStatus: null, lastError: null, lastConversationId: null, nextRunAt: null,
     };
@@ -208,6 +223,22 @@ export class TaskScheduler {
     task.nextRunAt = task.enabled ? nextRun(task.cron, this.now()).toISOString() : null;
     await this.save();
     return task;
+  }
+
+  /**
+   * Tasks from before runtimes: their service follows from their model (a Codex model means
+   * Codex), and a task that followed the default keeps the service that is the default now.
+   */
+  async migrate(infer) {
+    let changed = false;
+    for (const t of this.tasks) {
+      const rt = t.provider ? null : infer(t);
+      if (!rt) continue;
+      Object.assign(t, rt);
+      changed = true;
+    }
+    if (changed) await this.save();
+    return changed;
   }
 
   async remove(id) {
@@ -264,20 +295,21 @@ export const TASK_SERVER = 'assistant-tasks';
 const TOOLS = [
   {
     name: 'list_scheduled_tasks',
-    description: '列出所有者在 assistant-web 里的全部定时任务（id、名称、cron、指令、模型、推理强度、启用状态、下次/上次运行时间），以及当前默认模型/推理强度和可选模型及其支持的推理强度。model/effort 为 null 表示跟随默认。',
+    description: '列出所有者在 assistant-web 里的全部定时任务（id、名称、cron、指令、AI 服务 runtime、模型、推理强度、启用状态、下次/上次运行时间），以及可选的 AI 服务（runtimes，每个带默认模型和可选模型及其推理强度）。每个任务固定在自己的 runtime 上运行；model/effort 为 null 表示用该服务的默认模型/强度。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'create_scheduled_task',
-    description: '新建一个定时任务。到点时服务器会用 prompt 作为一条新消息启动一次 Claude 回复。cron 是标准 5 段表达式（分 时 日 月 星期），按服务器本地时间（北京时间）计算。',
+    description: '新建一个定时任务。到点时服务器会用 prompt 作为一条新消息，在任务的 AI 服务上启动一次回复。cron 是标准 5 段表达式（分 时 日 月 星期），按服务器本地时间（北京时间）计算。',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: '简短名称' },
-        prompt: { type: 'string', description: '到点时发送给 Claude 的完整指令' },
+        prompt: { type: 'string', description: '到点时发送给 AI 的完整指令' },
         cron: { type: 'string', description: '例如 "0 9 * * *" 表示每天 9:00' },
         enabled: { type: 'boolean' },
-        model: { type: ['string', 'null'], description: '可选：模型值（见 list_scheduled_tasks 返回的 models），null=跟随默认' },
+        runtime: { type: 'string', description: '可选：AI 服务 id（见 list_scheduled_tasks 返回的 runtimes），不填则用当前对话所用的服务' },
+        model: { type: ['string', 'null'], description: '可选：该 runtime 下的模型值，null=该服务的默认模型' },
         effort: { type: ['string', 'null'], description: '可选：推理强度，必须是该模型支持的级别，null=跟随默认' },
         target: { type: 'string', enum: ['new', 'same'], description: 'new=每次新建对话，same=始终写入同一个对话' },
       },
@@ -293,7 +325,8 @@ const TOOLS = [
       properties: {
         id: { type: 'string' }, name: { type: 'string' }, prompt: { type: 'string' }, cron: { type: 'string' },
         enabled: { type: 'boolean' },
-        model: { type: ['string', 'null'], description: 'null=跟随默认' },
+        runtime: { type: 'string', description: 'AI 服务 id；换服务而不传 model 时模型改为该服务的默认模型' },
+        model: { type: ['string', 'null'], description: 'null=该服务的默认模型' },
         effort: { type: ['string', 'null'], description: 'null=跟随默认；可以单独修改' },
         target: { type: 'string', enum: ['new', 'same'] },
       },
@@ -310,16 +343,20 @@ const TOOLS = [
 
 const view = (t) => ({
   id: t.id, name: t.name, cron: t.cron, schedule: describeCron(t.cron), prompt: t.prompt, enabled: t.enabled,
-  model: t.model, effort: t.effort, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
+  runtime: runtimeId(t.provider || 'claude', t.account), model: t.model, effort: t.effort, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
   lastStatus: t.lastStatus, lastError: t.lastError,
 });
 
 /** Minimal MCP (streamable HTTP, JSON responses) server exposing the task tools to one run. */
 export class TaskMcp {
-  /** @param info () => ({ defaults, models }) shown to Claude alongside the task list */
-  constructor({ scheduler, info = () => ({}) }) {
+  /**
+   * @param info () => ({ runtimes }) shown to the AI alongside the task list
+   * @param runtimeOf (runId) => runtime id of the chat that runs the tool, the default for new tasks
+   */
+  constructor({ scheduler, info = () => ({}), runtimeOf = () => null }) {
     this.scheduler = scheduler;
     this.info = info;
+    this.runtimeOf = runtimeOf;
     this.tokens = new Map();
   }
 
@@ -334,15 +371,20 @@ export class TaskMcp {
   }
 
   authorized(req) {
-    const m = String(req.headers.authorization || '').match(/^Bearer (\S+)$/);
-    return Boolean(m && this.tokens.has(createHash('sha256').update(m[1]).digest('hex')));
+    return this.runFor(req) !== null;
   }
 
-  async call(name, args = {}) {
+  /** The run a request's token was issued to, or null. */
+  runFor(req) {
+    const m = String(req.headers.authorization || '').match(/^Bearer (\S+)$/);
+    return (m && this.tokens.get(createHash('sha256').update(m[1]).digest('hex'))) || null;
+  }
+
+  async call(name, args = {}, runId = null) {
     const s = this.scheduler;
     switch (name) {
       case 'list_scheduled_tasks': return { tasks: s.list().map(view), ...this.info() };
-      case 'create_scheduled_task': return { created: view(await s.create(args, 'claude')) };
+      case 'create_scheduled_task': return { created: view(await s.create(args, 'claude', this.runtimeOf(runId))) };
       case 'update_scheduled_task': {
         const { id, ...rest } = args;
         return { updated: view(await s.update(String(id || ''), rest, 'claude')) };
@@ -353,7 +395,7 @@ export class TaskMcp {
   }
 
   /** Returns [status, body|null] for one JSON-RPC message. */
-  async handle(msg) {
+  async handle(msg, runId = null) {
     const reply = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
     const fail = (code, message) => ({ jsonrpc: '2.0', id: msg.id, error: { code, message } });
     if (msg.id === undefined || msg.id === null) return [202, null];
@@ -369,7 +411,7 @@ export class TaskMcp {
       case 'tools/list': return [200, reply({ tools: TOOLS })];
       case 'tools/call':
         try {
-          const out = await this.call(msg.params?.name, msg.params?.arguments || {});
+          const out = await this.call(msg.params?.name, msg.params?.arguments || {}, runId);
           return [200, reply({ content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] })];
         } catch (err) {
           return [200, reply({ content: [{ type: 'text', text: err.message }], isError: true })];

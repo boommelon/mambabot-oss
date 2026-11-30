@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { claudeEnv } from './claude-accounts.js';
+import { CodexClient } from './codex.js';
 
 // Side questions (旁路提问, like `/btw` in the Claude Code terminal): asked while a reply runs
 // (or any time), answered right away by a separate, read-only `claude -p` that never touches the
@@ -9,6 +10,7 @@ import { claudeEnv } from './claude-accounts.js';
 // running turn's progress so far as text, and may only read files (`--tools Read,Grep,Glob`,
 // `--permission-mode dontAsk`, no MCP servers). The answer is stored beside the messages
 // (conv.btw), never in the main task's context; the page can paste it into the next message.
+// A Codex chat gets the same from Codex: an ephemeral, read-only fork of the chat's thread.
 
 const TIMEOUT_MS = 3 * 60 * 1000;
 const MAX_PROGRESS = 24000;
@@ -75,7 +77,7 @@ export class SideQuestions {
    * Starts one side question; resolves when it is registered. `entry` is updated in place
    * (answer text as it streams, then status) and `onUpdate(convId, entry, done)` is called.
    */
-  ask(conv, { question, anchorId, resume, cwd, model, effort, progress }) {
+  ask(conv, { question, anchorId, resume, cwd, model, effort, progress, provider = 'claude', claudeDir = this.claudeDir(), codex = null, history = '' }) {
     if (this.runningFor(conv.id)) throw Object.assign(new Error('上一个旁路提问还没有回答完'), { status: 409 });
     if (this.active.size >= MAX_ACTIVE) throw Object.assign(new Error('同时进行的旁路提问太多，请稍后再试'), { status: 429 });
     const entry = {
@@ -84,6 +86,7 @@ export class SideQuestions {
     };
     conv.btw = [...(conv.btw || []), entry].slice(-MAX_PER_CHAT);
     const system = [...PROMPT, ...(progress ? ['', '主任务当前这一轮还在进行，已经完成的进度如下：', progress] : [])].join('\n');
+    if (provider === 'codex') return this.askCodex(conv, entry, { question, cwd, model, effort, codex, history, system });
     const args = [
       ...this.cfg.claudePrefixArgs,
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
@@ -98,7 +101,7 @@ export class SideQuestions {
     if (effort) args.push('--effort', effort);
     let child;
     try {
-      child = this.spawnImpl(this.cfg.claudeBin, args, { cwd, env: claudeEnv(this.claudeDir()), stdio: ['pipe', 'pipe', 'pipe'] });
+      child = this.spawnImpl(this.cfg.claudeBin, args, { cwd, env: claudeEnv(claudeDir), stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (err) {
       this.end(conv, entry, 'error', `无法启动 Claude：${err.message}`);
       return entry;
@@ -161,6 +164,43 @@ export class SideQuestions {
     return entry;
   }
 
+  /** The Codex side question: nothing is persisted and the sandbox is read-only. */
+  askCodex(conv, entry, { question, cwd, model, effort, codex, history, system }) {
+    let streamed = '';
+    let lastPush = 0;
+    const client = new CodexClient(this.cfg, { cwd, onNotification: (method, p) => {
+      if (method !== 'item/agentMessage/delta' || entry.status !== 'running') return;
+      streamed += p.delta;
+      entry.answer = streamed.slice(0, MAX_ANSWER);
+      if (Date.now() - lastPush > 300) { lastPush = Date.now(); this.onUpdate?.(conv, entry, false); }
+    } });
+    const slot = { child: client.child, entry, convId: conv.id, client };
+    this.active.set(entry.id, slot);
+    slot.timer = setTimeout(() => { this.end(conv, entry, 'error', '旁路提问超时（3 分钟）'); client.close(); }, TIMEOUT_MS);
+    const params = { model: model || null, cwd, approvalPolicy: 'never', sandbox: 'read-only', developerInstructions: system, ephemeral: true };
+    (async () => {
+      await client.open();
+      let forked = false;
+      if (codex?.threadId) {
+        forked = await client.forkThread({ ...params, threadId: codex.threadId, ...(codex.lastTurnId ? { lastTurnId: codex.lastTurnId } : {}) })
+          .then(() => true, () => false);
+      }
+      if (!forked) await client.startThread(params);
+      const text = !forked && history ? `以下是当前对话的可见历史：\n${history}\n\n问题：${question}` : question;
+      await client.turn([{ type: 'text', text }], effort ? { effort } : {});
+      this.end(conv, entry, 'done');
+    })().catch((err) => {
+      this.log.warn(`旁路提问失败 conv=${conv.id}: ${err.message}`);
+      this.end(conv, entry, 'error', `Codex 返回错误：${String(err.message).slice(0, 200)}`);
+    }).finally(() => {
+      clearTimeout(slot.timer);
+      this.active.delete(entry.id);
+      client.close();
+    });
+    this.log.info(`旁路提问开始 conv=${conv.id} btw=${entry.id} provider=codex`);
+    return entry;
+  }
+
   end(conv, entry, status, error) {
     if (entry.status !== 'running') return;
     entry.status = status;
@@ -177,7 +217,7 @@ export class SideQuestions {
     if (!slot) return false;
     slot.entry.status = 'error';
     slot.entry.error = '已取消';
-    slot.child.kill('SIGTERM');
+    if (slot.client) slot.client.close(); else slot.child.kill('SIGTERM');
     clearTimeout(slot.timer);
     this.active.delete(id);
     return true;

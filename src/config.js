@@ -37,6 +37,15 @@ export function loadConfig(overrides = {}) {
     dataDir: env.AW_DATA_DIR || join(home, '.local/share/assistant-web'),
     claudeBin: env.AW_CLAUDE_BIN || join(home, '.local/bin/claude'),
     claudePrefixArgs: [],
+    geminiBin: env.AW_GEMINI_BIN || '',
+    geminiPrefixArgs: [],
+    geminiDir: env.AW_GEMINI_DIR || join(home, '.config/mambabot-antigravity'),
+    geminiEmail: env.AW_GEMINI_EMAIL || '',
+    geminiPlan: env.AW_GEMINI_PLAN || '',
+    codexBin: env.AW_CODEX_BIN || '',
+    codexPrefixArgs: [],
+    codexHome: env.AW_CODEX_HOME || join(home, '.config/mambabot-codex'),
+    codexEmail: env.AW_CODEX_EMAIL || '',
     // A directory of its own: `claude --continue` elsewhere must never pick up a web session
     // as its "most recent" one.
     claudeCwd: env.AW_CLAUDE_CWD || join(home, 'assistant-home'),
