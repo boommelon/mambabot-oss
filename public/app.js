@@ -7,8 +7,11 @@ import {
   closeFiles, initFiles, openFiles, openPath, openRemote, openUpload, refreshFilesSoon, setFilesRoot,
 } from './files.js';
 import {
-  checkMachine, findMachine, folderPicker, initMachines, loadMachines, machines, onMachinesChange,
+  findMachine, folderPicker, initMachines, loadMachines, machines, onMachinesChange,
 } from './machines.js';
+import {
+  currentProject, findConv, initSidebar, refreshList, renderList, saveOpenProjects,
+} from './sidebar.js';
 import { isDataImage, mdImage, remoteImageUrl } from './reader.js';
 import { highlight } from './highlight.js';
 import {
@@ -21,6 +24,7 @@ import { initResizers } from './resize.js';
 import { LatestRequest, mergeWindow } from './conversation-load.js';
 import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
 import { Drafts } from './drafts.js';
+import { el, iconButton } from './dom.js';
 
 const conversationReads = new LatestRequest();
 const historyReads = new LatestRequest();
@@ -168,21 +172,7 @@ async function api(path, { method = 'GET', body, raw, headers = {}, signal } = {
   return data;
 }
 
-const el = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-};
 
-function iconButton(name, label, cls = 'icon-btn act') {
-  const b = el('button', cls);
-  b.type = 'button';
-  b.setAttribute('aria-label', label);
-  b.title = label;
-  b.append(icon(name));
-  return b;
-}
 
 function toast(text) {
   ui.toast.textContent = text;
@@ -511,232 +501,7 @@ function openMenu(anchor, items) {
   ui.menuPop.querySelector('.menu-item')?.focus();
 }
 
-/* ================= conversation list ================= */
-
-const LIST_PAGE = 40;
-// Without a search the main list holds the ungrouped chats; projects list their own.
-const listQuery = (extra) => {
-  const p = new URLSearchParams({ limit: String(extra.limit || LIST_PAGE) });
-  if (state.query.trim()) p.set('q', state.query.trim());
-  else p.set('project', 'none');
-  if (extra.before) p.set('before', extra.before);
-  return `/api/conversations?${p}`;
-};
-const projectChats = (id) => api(`/api/conversations?project=${encodeURIComponent(id)}`).then((d) => d.conversations);
-
-function findConv(id) {
-  return state.conversations.find((c) => c.id === id)
-    || [...state.projectConvs.values()].flat().find((c) => c.id === id) || null;
-}
-const findProject = (id) => (id && state.projects.find((p) => p.id === id)) || null;
-/** Project of the open chat (or of the new chat being drafted). */
-const currentProject = () => findProject(state.conv ? state.conv.projectId : state.draftProject);
-
-/** Reloads the top of the history, keeping as many rows as are already loaded. */
-async function refreshList() {
-  const seq = (state.listSeq = (state.listSeq || 0) + 1);
-  try {
-    const limit = Math.min(200, Math.max(LIST_PAGE, state.conversations.length));
-    const [data, proj] = await Promise.all([api(listQuery({ limit })), api('/api/projects')]);
-    const open = state.query.trim() ? [] : proj.projects.filter((p) => state.openProjects.has(p.id));
-    const lists = await Promise.all(open.map(async (p) => [p.id, await projectChats(p.id)]));
-    if (seq !== state.listSeq) return;
-    state.conversations = data.conversations;
-    state.listCursor = data.nextCursor;
-    state.projects = proj.projects;
-    state.defaultDir = proj.defaultDir;
-    state.projectConvs = new Map(lists);
-  } catch (err) {
-    if (err.status !== 401) showBanner(err.message, 'error');
-  }
-  renderList();
-  updateChrome();
-  checkRemoteProjects();
-}
-
-/** Online state of the machines remote projects live on (each checked at most once a minute). */
-function checkRemoteProjects() {
-  const ids = [...new Set(state.projects.filter((p) => p.remote).map((p) => p.remote.machineId))];
-  for (const id of ids) {
-    checkMachine(id).then((m) => {
-      if (!m) return;
-      let changed = false;
-      for (const p of state.projects) {
-        if (p.remote?.machineId === id && p.remote.online !== m.online) { p.remote.online = m.online; changed = true; }
-      }
-      if (changed) renderList();
-    });
-  }
-}
-
-/** Next page when the sidebar is scrolled to its end. */
-async function loadMoreList() {
-  if (!state.listCursor || state.listLoading) return;
-  state.listLoading = true;
-  const seq = state.listSeq;
-  try {
-    const data = await api(listQuery({ before: state.listCursor }));
-    if (seq !== state.listSeq) return;
-    const known = new Set(state.conversations.map((c) => c.id));
-    state.conversations.push(...data.conversations.filter((c) => !known.has(c.id)));
-    state.listCursor = data.nextCursor;
-  } catch (err) {
-    if (err.status !== 401) toast(err.message);
-  } finally {
-    state.listLoading = false;
-  }
-  renderList();
-}
-
-const listObserver = new IntersectionObserver((entries) => {
-  if (entries.some((e) => e.isIntersecting)) loadMoreList();
-}, { root: document.querySelector('.conv-nav'), rootMargin: '0px 0px 200px 0px' });
-
-function groupOf(iso) {
-  const d = new Date(iso);
-  const day = new Date(); day.setHours(0, 0, 0, 0);
-  const diff = (day - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000;
-  if (diff <= 0) return '今天';
-  if (diff === 1) return '昨天';
-  if (diff < 7) return '过去 7 天';
-  if (diff < 30) return '过去 30 天';
-  return `${d.getFullYear()}年${d.getMonth() + 1}月`;
-}
-
-function convRow(c) {
-  const li = el('li', `conv-li${state.conv?.id === c.id ? ' current' : ''}`);
-  const btn = el('button', 'conv-item');
-  btn.type = 'button';
-  btn.dataset.id = c.id;
-  if (state.conv?.id === c.id) btn.setAttribute('aria-current', 'page');
-  const label = el('span', 'conv-text');
-  label.append(el('span', 'conv-title', c.title || '新对话'));
-  const project = state.query.trim() && findProject(c.projectId);
-  if (c.snippet || project) label.append(el('span', 'conv-snippet', c.snippet || `项目：${project.name}`));
-  btn.append(label);
-  if (c.running) {
-    const dot = el('span', 'conv-running');
-    dot.title = '回复中';
-    btn.append(dot, el('span', 'sr-only', '回复中'));
-  }
-  const more = iconButton('more', `“${c.title || '新对话'}”的选项`, 'icon-btn conv-more');
-  more.dataset.id = c.id;
-  more.setAttribute('aria-haspopup', 'menu');
-  more.setAttribute('aria-expanded', 'false');
-  li.append(btn, more);
-  return li;
-}
-
-function projectSection() {
-  const box = el('section', 'proj-section');
-  box.setAttribute('aria-label', '项目');
-  const head = el('div', 'proj-head');
-  head.append(el('h2', 'conv-group-title', '项目'));
-  const add = iconButton('folder-plus', '新建项目', 'icon-btn proj-add');
-  add.dataset.action = 'new-project';
-  head.append(add);
-  box.append(head);
-  const ul = el('ul', 'conv-list');
-  if (!state.projects.length) {
-    const li = el('li', 'conv-li');
-    const b = el('button', 'conv-item proj-empty');
-    b.type = 'button';
-    b.dataset.action = 'new-project';
-    b.append(icon('folder-plus', 18), el('span', 'conv-text', '新建项目'));
-    li.append(b);
-    ul.append(li);
-  }
-  for (const p of state.projects) {
-    const open = state.openProjects.has(p.id);
-    const li = el('li', 'proj-li');
-    const row = el('div', `conv-li${!state.conv && state.draftProject === p.id ? ' current' : ''}`);
-    const btn = el('button', 'conv-item proj-item');
-    btn.type = 'button';
-    btn.dataset.project = p.id;
-    btn.setAttribute('aria-expanded', String(open));
-    btn.title = p.remote ? `${p.remote.machine || '远程机器'}：${p.remote.display}` : p.dir;
-    const label = el('span', 'conv-text');
-    label.append(el('span', 'conv-title', p.name));
-    // A project on one of the owner's computers names the machine, and says when it is offline.
-    if (p.remote) label.append(el('span', `conv-snippet proj-machine${p.remote.online === false ? ' offline' : ''}`, `${p.remote.machine || '远程机器（已删除）'}${p.remote.online === false ? ' · 离线' : ''}`));
-    btn.append(icon(open ? 'chevron-down' : 'chevron-right', 14), icon(p.remote ? 'monitor' : 'folder', 18), label);
-    if (p.running && !open) btn.append(el('span', 'conv-running'));
-    const more = iconButton('more', `项目“${p.name}”的选项`, 'icon-btn conv-more proj-more');
-    more.dataset.project = p.id;
-    more.setAttribute('aria-haspopup', 'menu');
-    more.setAttribute('aria-expanded', 'false');
-    row.append(btn, more);
-    li.append(row);
-    if (open) {
-      const sub = el('ul', 'conv-list proj-chats');
-      const nb = el('button', 'conv-item proj-new');
-      nb.type = 'button';
-      nb.dataset.project = p.id;
-      nb.append(icon('compose', 16), el('span', 'conv-text', '新对话'));
-      const nli = el('li', 'conv-li');
-      nli.append(nb);
-      sub.append(nli);
-      const chats = state.projectConvs.get(p.id);
-      if (!chats) sub.append(el('li', 'conv-empty', '加载中…'));
-      else for (const c of chats) sub.append(convRow(c));
-      li.append(sub);
-    }
-    ul.append(li);
-  }
-  box.append(ul);
-  return box;
-}
-
-function renderList() {
-  const q = state.query.trim();
-  const list = state.conversations;
-  listObserver.disconnect();
-  ui.groups.replaceChildren();
-  ui.convEmpty.hidden = true;
-  if (!q) ui.groups.append(projectSection());
-  if (!list.length) ui.groups.append(el('p', 'conv-empty', q ? '没有匹配的对话' : (state.projects.length ? '项目之外还没有对话' : '还没有对话')));
-  let group = null;
-  let ul = null;
-  for (const c of list) {
-    const g = groupOf(c.updatedAt);
-    if (g !== group) {
-      group = g;
-      ui.groups.append(el('h2', 'conv-group-title', g));
-      ul = el('ul', 'conv-list');
-      ui.groups.append(ul);
-    }
-    ul.append(convRow(c));
-  }
-  if (state.listCursor) {
-    const moreBtn = el('button', 'list-more', state.listLoading ? '加载中…' : '加载更多对话');
-    moreBtn.type = 'button';
-    moreBtn.addEventListener('click', loadMoreList);
-    ui.groups.append(moreBtn);
-    listObserver.observe(moreBtn);
-  }
-}
-
-function saveOpenProjects() {
-  store.set('aw.projOpen', JSON.stringify([...state.openProjects]));
-}
-
-async function toggleProject(id) {
-  if (state.openProjects.delete(id)) {
-    saveOpenProjects();
-    renderList();
-    return;
-  }
-  state.openProjects.add(id);
-  saveOpenProjects();
-  renderList();
-  try {
-    state.projectConvs.set(id, await projectChats(id));
-  } catch (err) {
-    if (err.status !== 401) toast(err.message);
-  }
-  renderList();
-  ui.groups.querySelector(`.proj-item[data-project="${CSS.escape(id)}"]`)?.focus();
-}
+/* ================= projects ================= */
 
 const LOCAL_HINT = () => `目录留空时新建 ${state.defaultDir ? `${state.defaultDir}/projects/` : 'projects/'}<名称>；也可以填服务器上已有目录的绝对路径。项目里的对话都在这个目录中运行，共用其中的文件、CLAUDE.md 和记忆。`;
 // The folder chosen in the remote picker (new project on one of the owner's computers).
@@ -801,41 +566,6 @@ async function createProject() {
     if (err.status !== 401) setError(ui.projectError, err.message);
   } finally {
     submit.disabled = false;
-  }
-}
-
-function projectMenu(anchor, id) {
-  const p = findProject(id);
-  if (!p) return;
-  openMenu(anchor, [
-    { icon: 'compose', label: '新对话', run: () => newChat(id) },
-    { icon: 'folder', label: '浏览文件', run: () => { if (currentProject()?.id !== id) newChat(id); openFiles(); } },
-    { icon: 'pencil', label: '重命名', run: () => renameProject(id, p.name) },
-    { icon: 'trash', label: '删除项目', danger: true, run: () => removeProject(p) },
-  ]);
-}
-
-function renameProject(id, current) {
-  askName('重命名项目', current, 60, async (name) => {
-    await api(`/api/projects/${id}`, { method: 'PATCH', body: { name } });
-    await refreshList();
-  });
-}
-
-async function removeProject(p) {
-  const n = p.conversations;
-  if (!(await confirmDialog('删除项目？', `将删除项目“${p.name}”。${n ? `其中 ${n} 个对话会移到项目之外，仍在原目录中运行。` : ''}服务器上的目录 ${p.dir} 和里面的文件不会被删除。`))) return;
-  try {
-    await api(`/api/projects/${p.id}`, { method: 'DELETE' });
-    state.openProjects.delete(p.id);
-    saveOpenProjects();
-    if (state.draftProject === p.id) state.draftProject = null;
-    if (state.conv?.projectId === p.id) state.conv.projectId = null;
-    await refreshList();
-    render();
-    toast('已删除项目');
-  } catch (err) {
-    if (err.status !== 401) toast(err.message);
   }
 }
 
@@ -1171,6 +901,15 @@ function render(toBottom = false) {
   syncSide();
   if (toBottom || state.stick) scrollToBottom();
   else if (keep !== null) ui.scroller.scrollTop = keep;
+}
+
+/**
+ * After sending: follows the new message only when the reader was already at the bottom. Someone
+ * reading further up stays where they are; the jump button shows where the reply is.
+ */
+function renderKeepingPlace() {
+  render();
+  if (!state.stick) ui.jump.hidden = false;
 }
 
 function updateChrome() {
@@ -1993,7 +1732,7 @@ function afterStart(res) {
   state.run = { id: res.run.id, messageId: res.run.messageId };
   const req = res.assistantMessage.requested;
   state.conv.settings = { provider: req.provider, account: req.account ?? null, model: req.model, effort: req.effort || null };
-  render(true);
+  renderKeepingPlace();
   openStream(res.run.id, res.run.seq);
   refreshList();
 }
@@ -2061,7 +1800,7 @@ async function send(extra = {}) {
   drafts.delete(draftKey(conv));
   renderAttachments();
   autosize();
-  render(true);
+  renderKeepingPlace();
   let retryOffline = false;
   try {
     const attachments = ready.map((a) => a.id);
@@ -2495,6 +2234,10 @@ initTerminal({ api, toast, claudeCommands, loadCommandIndex,
     const command = claudeCommands().find((c) => c.id === id);
     return command ? loadToolDetail(command.messageId, id) : Promise.resolve();
   }, closeOthers: () => { closeBrowser({ focus: false }); closeFiles({ focus: false }); closeSide({ focus: false }); } });
+initSidebar({
+  state, api, toast, showBanner, updateChrome, store, openMenu, askName, confirmDialog, newChat, openFiles, newProject,
+  openConversation, convMenu, render, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
+});
 initSide({
   api, toast, announce, bring: bringBtw,
   conv: () => state.conv,
@@ -2529,16 +2272,6 @@ for (const b of [ui.newChat, ui.sbNew, ui.topNew]) b.addEventListener('click', (
 ui.sbCollapse.addEventListener('click', toggleSidebar);
 ui.menu.addEventListener('click', toggleSidebar);
 ui.scrim.addEventListener('click', () => setDrawer(false));
-let searchTimer = null;
-ui.search.addEventListener('input', () => {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    state.query = ui.search.value;
-    state.conversations = [];
-    state.listCursor = null;
-    refreshList();
-  }, 250);
-});
 ui.theme.addEventListener('click', () => {
   const cur = store.get('aw.theme') || 'system';
   const next = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
@@ -2548,21 +2281,6 @@ ui.theme.addEventListener('click', () => {
 ui.logout.addEventListener('click', async () => {
   try { await api('/api/logout', { method: 'POST', body: {} }); } catch { /* already logged out */ }
   showLogin();
-});
-ui.groups.addEventListener('click', (e) => {
-  if (e.target.closest('[data-action="new-project"]')) { newProject(); return; }
-  const pmore = e.target.closest('.proj-more');
-  if (pmore) { projectMenu(pmore, pmore.dataset.project); return; }
-  const pnew = e.target.closest('.proj-new');
-  if (pnew) { newChat(pnew.dataset.project); return; }
-  const pitem = e.target.closest('.proj-item');
-  if (pitem) { toggleProject(pitem.dataset.project); return; }
-  const more = e.target.closest('.conv-more');
-  if (more) { convMenu(more, more.dataset.id); return; }
-  const btn = e.target.closest('.conv-item');
-  if (!btn) return;
-  if (narrow.matches) setDrawer(false);
-  if (btn.dataset.id !== state.conv?.id) openConversation(btn.dataset.id);
 });
 ui.convMenuBtn.addEventListener('click', () => state.conv && convMenu(ui.convMenuBtn, state.conv.id));
 /**

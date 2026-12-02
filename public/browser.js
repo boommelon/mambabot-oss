@@ -9,7 +9,7 @@ const ui = {
   helpDetails: $('bp-help-details'), screen: $('bp-screen'), canvas: $('bp-canvas'), overlay: $('bp-overlay'),
   overlayText: $('bp-overlay-text'), overlayBtn: $('bp-overlay-btn'), typebar: $('bp-typebar'), type: $('bp-type'),
   typeSend: $('bp-type-send'), keyEnter: $('bp-key-enter'), keyBack: $('bp-key-back'), footText: $('bp-foot-text'),
-  action: $('bp-action'),
+  action: $('bp-action'), drag: $('bp-drag'),
 };
 
 const KIND = { login: '登录', captcha: '人机验证', approval: '确认操作', other: '人工操作' };
@@ -23,6 +23,9 @@ let RFB = null;
 let connState = 'idle'; // idle | connecting | connected | failed
 // Phones default to 1:1 with drag, or a QR code would be too small to scan.
 let fit = !window.matchMedia('(max-width: 767px)').matches;
+// At 1:1 a drag either moves the view or reaches the page. While the owner is in control it
+// reaches the page by default: slider captchas and drag-to-verify need a real mouse drag.
+let pan = false;
 let wantOpen = false;
 let lastHelpKey = null;
 
@@ -67,7 +70,8 @@ function onSnapshot(next) {
   if (!key) lastHelpKey = null;
   if (prev.state !== 'ready' && next.state === 'ready' && isOpen()) connect();
   if (next.state !== 'ready') disconnect();
-  if (rfb) rfb.viewOnly = next.mode !== 'human';
+  if (next.mode === 'human' && prev.mode !== 'human') pan = false;
+  applyView();
   render();
   hooks.onChange?.(next, prev);
 }
@@ -125,7 +129,8 @@ function render() {
   if (help) {
     ui.helpReason.textContent = `${helpKindLabel(help.kind)}：${help.reason}`;
     ui.helpDetails.textContent = [help.details, help.resumeHint && `完成后助理会：${help.resumeHint}`,
-      fit && help.kind === 'login' ? '二维码太小时，点右上角“原始大小”。' : ''].filter(Boolean).join('　');
+      fit && help.kind === 'login' ? '二维码太小时，点右上角“原始大小”。' : '',
+      help.kind === 'captcha' ? '滑块和拖动验证直接用手指或鼠标拖；要看画面别处时先点下方“移动画面”。' : ''].filter(Boolean).join('　');
   }
 
   // Overlay over the screen
@@ -144,6 +149,9 @@ function render() {
 
   ui.screen.classList.toggle('human', mode === 'human');
   ui.typebar.hidden = !(state === 'ready' && mode === 'human');
+  ui.drag.hidden = fit;
+  ui.drag.setAttribute('aria-pressed', String(pan));
+  ui.drag.textContent = pan ? '移动画面中' : '移动画面';
   ui.power.disabled = state !== 'ready';
   ui.fit.replaceChildren(icon(fit ? 'expand' : 'collapse'));
   ui.fit.setAttribute('aria-label', fit ? '原始大小' : '适应窗口');
@@ -185,14 +193,10 @@ async function connect() {
   const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/browser/vnc`;
   const r = new RFB(ui.canvas, url, { shared: true });
   rfb = r;
-  r.viewOnly = snap.mode !== 'human';
-  r.scaleViewport = fit;
-  r.clipViewport = !fit;
-  r.dragViewport = !fit;
   r.resizeSession = false;
   r.focusOnClick = true;
-  r.qualityLevel = 6;
   r.compressionLevel = 6;
+  applyView();
   r.background = '#1b1b1b';
   r.addEventListener('connect', () => {
     if (rfb !== r) return;
@@ -215,14 +219,22 @@ function disconnect() {
   try { r?.disconnect(); } catch { /* already closed */ }
 }
 
+/** Scale, drag and picture quality for the current mode. */
+function applyView() {
+  if (!rfb) return;
+  const human = snap.mode === 'human';
+  rfb.viewOnly = !human;
+  rfb.scaleViewport = fit;
+  rfb.clipViewport = !fit;
+  rfb.dragViewport = !fit && (pan || !human);
+  // Sharper frames while the owner reads a captcha image; lighter ones while only watching.
+  rfb.qualityLevel = human ? 8 : 6;
+}
+
 function setFit(next) {
   fit = next;
-  if (rfb) {
-    rfb.scaleViewport = fit;
-    rfb.clipViewport = !fit;
-    rfb.dragViewport = !fit;
-    setTimeout(centerViewport, 100);
-  }
+  applyView();
+  if (rfb) setTimeout(centerViewport, 100);
   render();
 }
 
@@ -274,6 +286,7 @@ ui.chip.addEventListener('click', () => (isOpen() ? close() : open()));
 ui.close.addEventListener('click', () => close());
 ui.back.addEventListener('click', () => close());
 ui.fit.addEventListener('click', () => setFit(!fit));
+ui.drag.addEventListener('click', () => { pan = !pan; applyView(); render(); });
 ui.power.addEventListener('click', () => act('stop'));
 ui.overlayBtn.addEventListener('click', () => act(ui.overlayBtn.dataset.act));
 ui.action.addEventListener('click', () => act(ui.action.dataset.act));

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased - Pinned and sortable projects, captcha hand-off on phones, limit resets
+
+- Projects in the sidebar can be pinned (project menu → 置顶) and dragged into any order: drag with a mouse, or long-press then drag on a phone. Pinned projects stay on top; the order is stored on the server (`projects.json`), so phone and computer show the same list.
+- Browser hand-off: at 1:1 size a drag used to move the view, so slider and drag-to-verify captchas could not be solved on a phone. While you are in control a drag now reaches the page; 移动画面 switches back to moving the view. Frames are sharper while you are in control.
+- Sending no longer jumps to the bottom when you are reading further up; the jump button shows where the reply is.
+- 用量与设置 shows limit resets (Claude Code's `/limit-reset`: resets left, use-by date, usable now) when the CLI reports them, and says so when it does not.
+- Faster and lighter: the usage probe skips the CLI's scan of a week of local transcripts (`skip_behaviors`), large JSON answers are gzipped, the page preloads all its modules in parallel (`modulepreload`) instead of one import level at a time, and project counts are computed in one pass.
+- Code: the sidebar (projects, chat list, search, project menu) moved out of `app.js` into `public/sidebar.js`; drag-to-sort is a small reusable `public/sortable.js`; the `el` / `iconButton` helpers copied into nine modules now live in `public/dom.js`.
+
 ## 2026-11-30 - v0.7.0: per-chat services and accounts, Codex and Gemini
 
 - Add ChatGPT subscription support through the official Codex app-server, and Gemini through the official Antigravity ACP CLI. Each needs its own official login on the server; MambaBot does not read browser cookies or API keys.

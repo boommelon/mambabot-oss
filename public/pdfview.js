@@ -1,6 +1,7 @@
 // PDF reader for the file panel, on the vendored pdf.js (public/vendor/pdfjs). Loaded only
 // when a PDF is opened. Pages render when they come near the viewport and are released when
 // far away, so long documents stay within a phone's canvas memory. Text stays selectable.
+import { el } from './dom.js';
 
 const PDFJS = '/vendor/pdfjs/6.5.438/';
 const KEEP = 3; // pages kept rendered on each side of the visible ones
@@ -18,12 +19,6 @@ function loadLib() {
   return libPromise;
 }
 
-const el = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-};
 const abs = (p) => new URL(p, location.href).href;
 
 /**

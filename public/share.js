@@ -1,12 +1,7 @@
 import { renderMarkdown } from './markdown.js';
+import { el } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
-const el = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-};
 
 function fmt(iso) {
   const d = new Date(iso);

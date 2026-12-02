@@ -1,0 +1,364 @@
+// The sidebar: projects (pinned first, drag to reorder) with their chats, then the ungrouped
+// chats by date, search, and the project menu. Shares the page's `state`; the page passes in
+// what it owns (dialogs, opening a chat, the chat menu) through initSidebar.
+import { icon } from './icons.js';
+import { el, iconButton } from './dom.js';
+import { checkMachine } from './machines.js';
+import { makeSortable } from './sortable.js';
+
+const $ = (id) => document.getElementById(id);
+const ui = { groups: $('conv-groups'), convEmpty: $('conv-empty'), search: $('search') };
+
+// Set by initSidebar.
+let state;
+let api;
+let toast;
+let showBanner;
+let updateChrome;
+let store;
+let hooks = {};
+let sorter = null;
+let renderLater = false; // a re-render asked for during a drag, done when it ends
+
+const LIST_PAGE = 40;
+// Without a search the main list holds the ungrouped chats; projects list their own.
+const listQuery = (extra) => {
+  const p = new URLSearchParams({ limit: String(extra.limit || LIST_PAGE) });
+  if (state.query.trim()) p.set('q', state.query.trim());
+  else p.set('project', 'none');
+  if (extra.before) p.set('before', extra.before);
+  return `/api/conversations?${p}`;
+};
+const projectChats = (id) => api(`/api/conversations?project=${encodeURIComponent(id)}`).then((d) => d.conversations);
+
+export function findConv(id) {
+  return state.conversations.find((c) => c.id === id)
+    || [...state.projectConvs.values()].flat().find((c) => c.id === id) || null;
+}
+export const findProject = (id) => (id && state.projects.find((p) => p.id === id)) || null;
+/** Project of the open chat (or of the new chat being drafted). */
+export const currentProject = () => findProject(state.conv ? state.conv.projectId : state.draftProject);
+
+/** Reloads the top of the history, keeping as many rows as are already loaded. */
+export async function refreshList() {
+  const seq = (state.listSeq = (state.listSeq || 0) + 1);
+  try {
+    const limit = Math.min(200, Math.max(LIST_PAGE, state.conversations.length));
+    const [data, proj] = await Promise.all([api(listQuery({ limit })), api('/api/projects')]);
+    const open = state.query.trim() ? [] : proj.projects.filter((p) => state.openProjects.has(p.id));
+    const lists = await Promise.all(open.map(async (p) => [p.id, await projectChats(p.id)]));
+    if (seq !== state.listSeq) return;
+    state.conversations = data.conversations;
+    state.listCursor = data.nextCursor;
+    state.projects = proj.projects;
+    state.defaultDir = proj.defaultDir;
+    state.projectConvs = new Map(lists);
+  } catch (err) {
+    if (err.status !== 401) showBanner(err.message, 'error');
+  }
+  renderList();
+  updateChrome();
+  checkRemoteProjects();
+}
+
+/** Online state of the machines remote projects live on (each checked at most once a minute). */
+function checkRemoteProjects() {
+  const ids = [...new Set(state.projects.filter((p) => p.remote).map((p) => p.remote.machineId))];
+  for (const id of ids) {
+    checkMachine(id).then((m) => {
+      if (!m) return;
+      let changed = false;
+      for (const p of state.projects) {
+        if (p.remote?.machineId === id && p.remote.online !== m.online) { p.remote.online = m.online; changed = true; }
+      }
+      if (changed) renderList();
+    });
+  }
+}
+
+/** Next page when the sidebar is scrolled to its end. */
+async function loadMoreList() {
+  if (!state.listCursor || state.listLoading) return;
+  state.listLoading = true;
+  const seq = state.listSeq;
+  try {
+    const data = await api(listQuery({ before: state.listCursor }));
+    if (seq !== state.listSeq) return;
+    const known = new Set(state.conversations.map((c) => c.id));
+    state.conversations.push(...data.conversations.filter((c) => !known.has(c.id)));
+    state.listCursor = data.nextCursor;
+  } catch (err) {
+    if (err.status !== 401) toast(err.message);
+  } finally {
+    state.listLoading = false;
+  }
+  renderList();
+}
+
+const listObserver = new IntersectionObserver((entries) => {
+  if (entries.some((e) => e.isIntersecting)) loadMoreList();
+}, { root: document.querySelector('.conv-nav'), rootMargin: '0px 0px 200px 0px' });
+
+function groupOf(iso) {
+  const d = new Date(iso);
+  const day = new Date(); day.setHours(0, 0, 0, 0);
+  const diff = (day - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000;
+  if (diff <= 0) return '今天';
+  if (diff === 1) return '昨天';
+  if (diff < 7) return '过去 7 天';
+  if (diff < 30) return '过去 30 天';
+  return `${d.getFullYear()}年${d.getMonth() + 1}月`;
+}
+
+function convRow(c) {
+  const li = el('li', `conv-li${state.conv?.id === c.id ? ' current' : ''}`);
+  const btn = el('button', 'conv-item');
+  btn.type = 'button';
+  btn.dataset.id = c.id;
+  if (state.conv?.id === c.id) btn.setAttribute('aria-current', 'page');
+  const label = el('span', 'conv-text');
+  label.append(el('span', 'conv-title', c.title || '新对话'));
+  const project = state.query.trim() && findProject(c.projectId);
+  if (c.snippet || project) label.append(el('span', 'conv-snippet', c.snippet || `项目：${project.name}`));
+  btn.append(label);
+  if (c.running) {
+    const dot = el('span', 'conv-running');
+    dot.title = '回复中';
+    btn.append(dot, el('span', 'sr-only', '回复中'));
+  }
+  const more = iconButton('more', `“${c.title || '新对话'}”的选项`, 'icon-btn conv-more');
+  more.dataset.id = c.id;
+  more.setAttribute('aria-haspopup', 'menu');
+  more.setAttribute('aria-expanded', 'false');
+  li.append(btn, more);
+  return li;
+}
+
+function projectSection() {
+  const box = el('section', 'proj-section');
+  box.setAttribute('aria-label', '项目');
+  const head = el('div', 'proj-head');
+  head.append(el('h2', 'conv-group-title', '项目'));
+  const add = iconButton('folder-plus', '新建项目', 'icon-btn proj-add');
+  add.dataset.action = 'new-project';
+  head.append(add);
+  box.append(head);
+  // Pinned projects first, each group in its own list: dragging reorders within a group.
+  const pinned = el('ul', 'conv-list proj-list proj-pinned');
+  const ul = el('ul', 'conv-list proj-list');
+  if (!state.projects.length) {
+    const li = el('li', 'conv-li');
+    const b = el('button', 'conv-item proj-empty');
+    b.type = 'button';
+    b.dataset.action = 'new-project';
+    b.append(icon('folder-plus', 18), el('span', 'conv-text', '新建项目'));
+    li.append(b);
+    ul.append(li);
+  }
+  for (const p of state.projects) {
+    const open = state.openProjects.has(p.id);
+    const li = el('li', 'proj-li');
+    li.dataset.sortId = p.id;
+    const row = el('div', `conv-li${!state.conv && state.draftProject === p.id ? ' current' : ''}`);
+    const btn = el('button', 'conv-item proj-item');
+    btn.type = 'button';
+    btn.dataset.project = p.id;
+    btn.setAttribute('aria-expanded', String(open));
+    btn.title = p.remote ? `${p.remote.machine || '远程机器'}：${p.remote.display}` : p.dir;
+    const label = el('span', 'conv-text');
+    label.append(el('span', 'conv-title', p.name));
+    // A project on one of the owner's computers names the machine, and says when it is offline.
+    if (p.remote) label.append(el('span', `conv-snippet proj-machine${p.remote.online === false ? ' offline' : ''}`, `${p.remote.machine || '远程机器（已删除）'}${p.remote.online === false ? ' · 离线' : ''}`));
+    btn.append(icon(open ? 'chevron-down' : 'chevron-right', 14), icon(p.remote ? 'monitor' : 'folder', 18), label);
+    if (p.pinned) {
+      const pin = el('span', 'proj-pin');
+      pin.title = '已置顶';
+      pin.append(icon('pin', 14));
+      btn.append(pin, el('span', 'sr-only', '已置顶'));
+    }
+    if (p.running && !open) btn.append(el('span', 'conv-running'));
+    const more = iconButton('more', `项目“${p.name}”的选项`, 'icon-btn conv-more proj-more');
+    more.dataset.project = p.id;
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    row.append(btn, more);
+    li.append(row);
+    if (open) {
+      const sub = el('ul', 'conv-list proj-chats');
+      const nb = el('button', 'conv-item proj-new');
+      nb.type = 'button';
+      nb.dataset.project = p.id;
+      nb.append(icon('compose', 16), el('span', 'conv-text', '新对话'));
+      const nli = el('li', 'conv-li');
+      nli.append(nb);
+      sub.append(nli);
+      const chats = state.projectConvs.get(p.id);
+      if (!chats) sub.append(el('li', 'conv-empty', '加载中…'));
+      else for (const c of chats) sub.append(convRow(c));
+      li.append(sub);
+    }
+    (p.pinned ? pinned : ul).append(li);
+  }
+  if (pinned.children.length) box.append(pinned);
+  box.append(ul);
+  return box;
+}
+
+export function renderList() {
+  if (sorter?.active()) { renderLater = true; return; }
+  renderLater = false;
+  const q = state.query.trim();
+  const list = state.conversations;
+  listObserver.disconnect();
+  ui.groups.replaceChildren();
+  ui.convEmpty.hidden = true;
+  if (!q) ui.groups.append(projectSection());
+  if (!list.length) ui.groups.append(el('p', 'conv-empty', q ? '没有匹配的对话' : (state.projects.length ? '项目之外还没有对话' : '还没有对话')));
+  let group = null;
+  let ul = null;
+  for (const c of list) {
+    const g = groupOf(c.updatedAt);
+    if (g !== group) {
+      group = g;
+      ui.groups.append(el('h2', 'conv-group-title', g));
+      ul = el('ul', 'conv-list');
+      ui.groups.append(ul);
+    }
+    ul.append(convRow(c));
+  }
+  if (state.listCursor) {
+    const moreBtn = el('button', 'list-more', state.listLoading ? '加载中…' : '加载更多对话');
+    moreBtn.type = 'button';
+    moreBtn.addEventListener('click', loadMoreList);
+    ui.groups.append(moreBtn);
+    listObserver.observe(moreBtn);
+  }
+}
+
+export function saveOpenProjects() {
+  store.set('aw.projOpen', JSON.stringify([...state.openProjects]));
+}
+
+async function toggleProject(id) {
+  if (state.openProjects.delete(id)) {
+    saveOpenProjects();
+    renderList();
+    return;
+  }
+  state.openProjects.add(id);
+  saveOpenProjects();
+  renderList();
+  try {
+    state.projectConvs.set(id, await projectChats(id));
+  } catch (err) {
+    if (err.status !== 401) toast(err.message);
+  }
+  renderList();
+  ui.groups.querySelector(`.proj-item[data-project="${CSS.escape(id)}"]`)?.focus();
+}
+
+
+export function projectMenu(anchor, id) {
+  const p = findProject(id);
+  if (!p) return;
+  hooks.openMenu(anchor, [
+    { icon: 'compose', label: '新对话', run: () => hooks.newChat(id) },
+    { icon: 'folder', label: '浏览文件', run: () => { if (currentProject()?.id !== id) hooks.newChat(id); hooks.openFiles(); } },
+    { icon: 'pin', label: p.pinned ? '取消置顶' : '置顶', run: () => setPinned(p, !p.pinned) },
+    { icon: 'pencil', label: '重命名', run: () => renameProject(id, p.name) },
+    { icon: 'trash', label: '删除项目', danger: true, run: () => removeProject(p) },
+  ]);
+}
+
+function renameProject(id, current) {
+  hooks.askName('重命名项目', current, 60, async (name) => {
+    await api(`/api/projects/${id}`, { method: 'PATCH', body: { name } });
+    await refreshList();
+  });
+}
+
+async function removeProject(p) {
+  const n = p.conversations;
+  if (!(await hooks.confirmDialog('删除项目？', `将删除项目“${p.name}”。${n ? `其中 ${n} 个对话会移到项目之外，仍在原目录中运行。` : ''}服务器上的目录 ${p.dir} 和里面的文件不会被删除。`))) return;
+  try {
+    await api(`/api/projects/${p.id}`, { method: 'DELETE' });
+    state.openProjects.delete(p.id);
+    saveOpenProjects();
+    if (state.draftProject === p.id) state.draftProject = null;
+    if (state.conv?.projectId === p.id) state.conv.projectId = null;
+    await refreshList();
+    hooks.render();
+    toast('已删除项目');
+  } catch (err) {
+    if (err.status !== 401) toast(err.message);
+  }
+}
+
+
+/** Pin or unpin: pinned projects stay at the top of the list. */
+async function setPinned(p, pinned) {
+  try {
+    const res = await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { pinned } });
+    state.projects = res.projects;
+    renderList();
+    toast(pinned ? '已置顶' : '已取消置顶');
+  } catch (err) {
+    if (err.status !== 401) toast(err.message);
+  }
+}
+
+/** A drag ended: store the new order (pinned group, then the rest). */
+async function saveOrder(list, ids) {
+  if (renderLater || !ids) renderList();
+  if (!ids) return;
+  const moved = new Set(ids);
+  const group = list.classList.contains('proj-pinned');
+  const rest = state.projects.filter((p) => !moved.has(p.id) && Boolean(p.pinned) !== group);
+  const byId = new Map(state.projects.map((p) => [p.id, p]));
+  const sorted = ids.map((id) => byId.get(id)).filter(Boolean);
+  state.projects = group ? [...sorted, ...rest] : [...rest, ...sorted];
+  try {
+    const res = await api('/api/projects/order', { method: 'PUT', body: { ids: state.projects.map((p) => p.id) } });
+    state.projects = res.projects;
+  } catch (err) {
+    if (err.status !== 401) toast(`排序没有保存：${err.message}`);
+    await refreshList();
+  }
+}
+
+/**
+ * @param h.state  the page's shared state
+ * @param h.api / toast / showBanner / updateChrome / store  the page's helpers
+ * @param h.openMenu / askName / confirmDialog  its dialogs
+ * @param h.newChat / openFiles / newProject / openConversation / convMenu / closeDrawer / render
+ */
+export function initSidebar(h) {
+  ({ state, api, toast, showBanner, updateChrome, store } = h);
+  hooks = h;
+  sorter = makeSortable(ui.groups, { handle: '.proj-item', scroller: document.querySelector('.conv-nav'), onEnd: saveOrder });
+  ui.groups.addEventListener('click', (e) => {
+    if (e.target.closest('[data-action="new-project"]')) { hooks.newProject(); return; }
+    const pmore = e.target.closest('.proj-more');
+    if (pmore) { projectMenu(pmore, pmore.dataset.project); return; }
+    const pnew = e.target.closest('.proj-new');
+    if (pnew) { hooks.newChat(pnew.dataset.project); return; }
+    const pitem = e.target.closest('.proj-item');
+    if (pitem) { toggleProject(pitem.dataset.project); return; }
+    const more = e.target.closest('.conv-more');
+    if (more) { hooks.convMenu(more, more.dataset.id); return; }
+    const btn = e.target.closest('.conv-item');
+    if (!btn) return;
+    hooks.closeDrawer();
+    if (btn.dataset.id !== state.conv?.id) hooks.openConversation(btn.dataset.id);
+  });
+  let searchTimer = null;
+  ui.search.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.query = ui.search.value;
+      state.conversations = [];
+      state.listCursor = null;
+      refreshList();
+    }, 250);
+  });
+}

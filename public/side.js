@@ -6,6 +6,7 @@ import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { highlight } from './highlight.js';
 import { Drafts } from './drafts.js';
+import { el } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -21,12 +22,6 @@ const polls = new Map(); // btw id -> timer
 const unread = new Set(); // answered while the panel was closed
 const st = { convId: null, sending: false, stick: true };
 
-const el = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-};
 const localId = () => `local-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const list = () => hooks.conv()?.btw || [];
 const setError = (text) => { ui.error.textContent = text || ''; ui.error.hidden = !text; };

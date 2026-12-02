@@ -23,14 +23,17 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   30 idle minutes (never during a hand-off). Claude runs reach it through
   `/internal/mcp/browseros` (loopback only, per-run token, never proxied by nginx). The owner
   sees the same display through x11vnc on a Unix socket bridged to `/api/browser/vnc`
-  (cookie + Origin + Host checked); input passes only after "接管/开始操作". Hand-off uses
+  (cookie + Origin + Host checked); input passes only after "接管/开始操作" (then a drag at 1:1 reaches the page, for slider captchas, unless 移动画面 is on). Hand-off uses
   BrowserOS's `request_human_help` / `await_human_help`; "交还给助理" resolves that session.
   BrowserOS binds 9010/9011 on all interfaces, so the app adds (and requires) iptables rules
   limiting them to loopback; the rules are not persistent and are re-added on browser start.
   All chats share this one browser and profile, so logins and cookies are shared too.
 - **Usage & account** (`用量与设置`, `/api/account`): the CLI's own `initialize` (account,
   plan, version) and `get_usage` (5-hour / weekly limits, reset times, usage credits) control
-  requests, in a short-lived process with `--no-session-persistence`. No model call, so it
+  requests (`skip_behaviors`: no scan of local transcripts), in a short-lived process with
+  `--no-session-persistence`. Limit resets (`/limit-reset`) come from the same reply's
+  `cedar_ember` / `juniper_tide` blocks when the server includes them; MambaBot never calls the
+  usage API itself, since that would need the CLI's credentials. No model call, so it
   costs no quota; cached 60 s, manual refresh at most every 10 s.
 - **Claude accounts** (`AW_CLAUDE_ACCOUNTS`, `/api/claude-accounts`): several of the owner's
   own Claude Code config directories, each signed in with `claude`'s own `/login`. The one
@@ -63,8 +66,12 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   and relative `show_file` paths) uses the chat's `cwd`, because Claude Code keeps sessions
   per working directory. The directory therefore never changes for a chat: deleting a project
   only ungroups its chats (they keep their `cwd`) and leaves the folder on disk. The handoff
-  tells Claude the project's name and directory. The sidebar lists projects above the
-  ungrouped chats (`GET /api/conversations?project=<id>|none`). The file panel shares the
+  tells Claude the project's name and directory. The sidebar (`public/sidebar.js`) lists projects above the
+  ungrouped chats (`GET /api/conversations?project=<id>|none`). Projects keep the owner's order:
+  `projects.json` stores them in that order (`ordered: true`; older files start from creation
+  order), pinned ones are listed first (`PATCH /api/projects/<id>` with `pinned`), and dragging
+  (`public/sortable.js`: mouse drag, or long press then drag on touch, within the pinned or the
+  unpinned group) saves the new order with `PUT /api/projects/order` (`{ ids }`). The file panel shares the
   browser panel's slot and reads `GET /api/projects/<id|default>/{tree,file,raw}?path=`:
   paths are relative to the root or absolute inside it, resolved with `realpath` and refused
   outside the root (no symlink escapes); `.git`, `.ssh`, `.env*`, private keys and the like

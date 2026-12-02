@@ -2,16 +2,11 @@
 // Everything shown here comes from the backend; nothing is invented client-side.
 import { icon } from './icons.js';
 import { machinesSection } from './machines.js';
+import { el } from './dom.js';
 
 let h = null; // hooks from app.js
 const $ = (id) => document.getElementById(id);
 
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined && text !== null) n.textContent = text;
-  return n;
-}
 function button(text, cls, onClick, iconName) {
   const b = el('button', cls);
   b.type = 'button';
@@ -104,6 +99,34 @@ function section(title, ...extra) {
   return s;
 }
 
+const RESET_KIND = { five_hour: '5 小时', '5-hour': '5 小时', weekly: '每周', full: '全部', fable: 'Fable' };
+
+/** Limit resets (Claude Code's /limit-reset): how many are left, until when, usable now or not. */
+function resetsView(r) {
+  const box = el('div', 'usage-resets');
+  if (!r) {
+    box.append(el('p', 'sheet-muted', '额度重置卡：Claude 没有返回这个账号的重置卡信息（没有重置卡，或这项功能还没对这个账号开放）。'));
+    return box;
+  }
+  const lines = [];
+  for (const g of r.grants) {
+    const name = g.label || `${RESET_KIND[g.type] || g.type || ''}重置卡`;
+    const left = g.left === null ? '' : `剩 ${g.left}${g.total !== null ? `/${g.total}` : ''} 次`;
+    const state = g.paused ? '暂停中' : g.left === 0 ? '已用完' : g.usableNow ? '现在可用' : '到达限额后可用';
+    lines.push([name, [left, state, g.endsAt && `${when(g.endsAt)} 前有效`].filter(Boolean).join(' · ')]);
+  }
+  if (r.session) {
+    lines.push(['每周会话重置', r.session.available ? '现在可用'
+      : `已用${r.session.nextAvailableAt ? `，${when(r.session.nextAvailableAt)} 后可再用` : ''}`]);
+  }
+  const head = el('div', 'usage-top');
+  head.append(el('span', 'usage-name', '额度重置卡'), el('span', 'usage-pct', r.grants.length ? `共剩 ${r.left} 次` : (lines.length ? '' : '没有')));
+  box.append(head);
+  for (const [name, text] of lines) box.append(el('p', 'usage-reset', `${name}：${text}`));
+  if (r.left > 0 || r.session?.available) box.append(el('p', 'sheet-muted', '使用方法：在 Claude Code 交互界面（命令行里直接运行 claude）输入 /limit-reset。'));
+  return box;
+}
+
 function renderSettings() {
   const body = $('settings-body');
   body.replaceChildren();
@@ -145,6 +168,7 @@ function renderSettings() {
       : xu.enabled
       ? `额外用量：已开启${xu.utilization !== null ? `，已用 ${xu.utilization}%` : ''}`
       : '额外用量：未开启（额度用完后会暂停，等重置，不会额外扣费）'));
+    usage.append(resetsView(data.usage.resets));
   }
   body.append(usage);
 

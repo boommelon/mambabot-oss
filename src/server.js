@@ -99,7 +99,12 @@ class HttpError extends Error {
 }
 
 function sendJson(res, status, body, headers = {}) {
-  const data = JSON.stringify(body);
+  let data = JSON.stringify(body);
+  // Full conversations run to ~1 MB; gzip cuts that to about a third over slow links.
+  if (data.length > 8192 && /\bgzip\b/.test(res.req?.headers['accept-encoding'] || '')) {
+    data = gzipSync(data, { level: 6 });
+    headers = { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' };
+  }
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(data);
 }
@@ -980,9 +985,20 @@ export async function createApp(cfg = loadConfig(), log = console) {
     throw new HttpError(405, '不支持的请求方法');
   }
 
-  const projectView = (p) => {
-    const convs = store.list().filter((c) => c.projectId === p.id);
-    const view = { ...p, conversations: convs.length, running: convs.some((c) => runs.isRunning(c.id)) };
+  /** Chat count and running state per project, in one pass over the chats. */
+  const projectStats = () => {
+    const stats = new Map();
+    for (const c of store.list()) {
+      if (!c.projectId) continue;
+      const s = stats.get(c.projectId) || { conversations: 0, running: false };
+      s.conversations += 1;
+      s.running ||= runs.isRunning(c.id);
+      stats.set(c.projectId, s);
+    }
+    return stats;
+  };
+  const projectView = (p, stats = projectStats()) => {
+    const view = { ...p, conversations: 0, running: false, ...stats.get(p.id) };
     if (p.remote) {
       const m = machines.get(p.remote.machineId);
       const mv = m ? machines.view(m) : null;
@@ -993,7 +1009,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
     }
     return view;
   };
-  const projectsPayload = () => ({ projects: projects.list().map(projectView), defaultDir: cfg.claudeCwd });
+  const projectsPayload = () => {
+    const stats = projectStats();
+    return { projects: projects.list().map((p) => projectView(p, stats)), defaultDir: cfg.claudeCwd };
+  };
 
   /** Projects, and read-only browsing of a project's directory (or the default one). */
   async function projectsApi(req, res, url, method) {
@@ -1027,12 +1046,18 @@ export async function createApp(cfg = loadConfig(), log = console) {
       }
       throw new HttpError(405, '不支持的请求方法');
     }
+    if (path === '/api/projects/order') {
+      if (method !== 'PUT') throw new HttpError(405, '不支持的请求方法');
+      const body = await readBody(req);
+      return wrap(async () => { await projects.reorder(body.ids); return sendJson(res, 200, projectsPayload()); });
+    }
     const pm = path.match(/^\/api\/projects\/([^/]+)(?:\/(tree|file|raw|part))?$/);
     if (!pm || !(ID_RE.test(pm[1]) || (pm[1] === DEFAULT_ROOT && pm[2]))) throw new HttpError(404, '接口不存在');
     const [, key, action] = pm;
     if (!action && method === 'PATCH') {
       const body = await readBody(req);
-      return wrap(async () => { await projects.rename(key, body.name); return sendJson(res, 200, projectsPayload()); });
+      const pinned = body.pinned === undefined ? undefined : Boolean(body.pinned);
+      return wrap(async () => { await projects.update(key, { name: body.name, pinned }); return sendJson(res, 200, projectsPayload()); });
     }
     if (!action && method === 'DELETE') {
       if (!projects.get(key)) throw new HttpError(404, '项目不存在');

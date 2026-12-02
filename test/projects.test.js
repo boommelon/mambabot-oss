@@ -115,3 +115,26 @@ test('file panel: tree and previews stay inside the project and skip secrets', a
   assert.equal((await get('/api/projects/default')).status, 404);
   assert.equal((await request(ctx.port, 'GET', `${base}/tree`)).status, 401);
 });
+
+test('projects keep the owner\'s order, pinned ones first', async () => {
+  const ids = [];
+  for (const name of ['甲', '乙', '丙']) ids.push((await post('/api/projects', { name: `排序-${name}` })).json.project.id);
+  const mine = (list) => list.map((p) => p.id).filter((id) => ids.includes(id));
+  const put = (body) => request(ctx.port, 'PUT', '/api/projects/order', { body, cookie });
+
+  let res = await put({ ids: [ids[2], ids[0], ids[1]] });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(mine(res.json.projects), [ids[2], ids[0], ids[1]]);
+
+  res = await request(ctx.port, 'PATCH', `/api/projects/${ids[1]}`, { body: { pinned: true }, cookie });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(mine(res.json.projects), [ids[1], ids[2], ids[0]]);
+  assert.equal(res.json.projects.find((p) => p.id === ids[1]).name, '排序-乙', 'pinning keeps the name');
+
+  // The order survives a restart of the store (it is in projects.json).
+  assert.deepEqual(mine((await get('/api/projects')).json.projects), [ids[1], ids[2], ids[0]]);
+  res = await request(ctx.port, 'PATCH', `/api/projects/${ids[1]}`, { body: { pinned: false }, cookie });
+  assert.deepEqual(mine(res.json.projects), [ids[2], ids[0], ids[1]]);
+  assert.equal((await put({})).status, 400);
+  assert.equal((await request(ctx.port, 'POST', '/api/projects/order', { body: { ids }, cookie })).status, 405);
+});
