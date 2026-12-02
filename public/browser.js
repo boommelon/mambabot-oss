@@ -223,12 +223,12 @@ function disconnect() {
 function applyView() {
   if (!rfb) return;
   const human = snap.mode === 'human';
-  rfb.viewOnly = !human;
-  rfb.scaleViewport = fit;
-  rfb.clipViewport = !fit;
-  rfb.dragViewport = !fit && (pan || !human);
   // Sharper frames while the owner reads a captcha image; lighter ones while only watching.
-  rfb.qualityLevel = human ? 8 : 6;
+  const want = {
+    viewOnly: !human, scaleViewport: fit, clipViewport: !fit, dragViewport: !fit && (pan || !human), qualityLevel: human ? 8 : 6,
+  };
+  // Only what changed: some setters re-layout the view even when given the same value.
+  for (const [k, v] of Object.entries(want)) if (rfb[k] !== v) rfb[k] = v;
 }
 
 function setFit(next) {
