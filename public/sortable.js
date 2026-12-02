@@ -4,7 +4,8 @@
 // list and the new order of its `data-sort-id`s, only when it changed.
 //
 // Attached once to a container that outlives re-renders: any element whose children carry
-// data-sort-id is a sortable list, and an item stays within its own list.
+// data-sort-id is a sortable list. An item stays within its own list, unless lists share a
+// data-sort-group: then it can be dropped into any of them (e.g. pinned and other chats).
 
 const MOUSE_SLOP = 6;
 const TOUCH_HOLD_MS = 450;
@@ -15,7 +16,8 @@ const EDGE = 48;
  * @param root      container of the sortable lists (stays in the page)
  * @param handle    selector of the part of an item that starts a drag
  * @param scroller  the scrolling ancestor, scrolled when the pointer nears its edges
- * @param onEnd(list, ids)  called when a drag ends with a new order
+ * @param onEnd(list, ids, { id, from })  called when a drag ends: the list it was dropped in and
+ *        that list's new order (null when nothing changed), the item and the list it came from
  */
 export function makeSortable(root, { handle, scroller, onEnd }) {
   let drag = null;
@@ -23,8 +25,12 @@ export function makeSortable(root, { handle, scroller, onEnd }) {
   const items = (list) => [...list.children].filter((n) => n.dataset.sortId);
   const order = (list) => items(list).map((n) => n.dataset.sortId).join('\n');
 
+  const groupLists = (list) => (list.dataset.sortGroup
+    ? [...root.querySelectorAll(`[data-sort-group="${CSS.escape(list.dataset.sortGroup)}"]`)] : [list]);
+
   function begin(p) {
     p.started = true;
+    p.from = p.list;
     p.before = order(p.list);
     p.item.classList.add('dragging');
     p.list.classList.add('sorting');
@@ -32,9 +38,26 @@ export function makeSortable(root, { handle, scroller, onEnd }) {
     p.raf = requestAnimationFrame(autoScroll);
   }
 
+  /** Into another list of the group when the pointer is over it, at the pointer's height. */
+  function changeList(p, y) {
+    const target = groupLists(p.list).find((l) => {
+      const r = l.getBoundingClientRect();
+      return l !== p.list && y >= r.top && y <= r.bottom;
+    });
+    if (!target) return;
+    const next = items(target).find((n) => n !== p.item && y < n.getBoundingClientRect().top + n.offsetHeight / 2);
+    if (next) next.before(p.item); else target.append(p.item);
+    p.list.classList.remove('sorting');
+    target.classList.add('sorting');
+    p.list = target;
+    p.item.style.transform = '';
+    Object.assign(p, { y0: y, top0: p.item.offsetTop, scroll0: scroller.scrollTop });
+  }
+
   function move(y) {
     const p = drag;
     p.y = y;
+    changeList(p, y);
     const { item } = p;
     const top = p.top0 + (y - p.y0) + (scroller.scrollTop - p.scroll0);
     const bottom = top + item.offsetHeight;
@@ -79,15 +102,15 @@ export function makeSortable(root, { handle, scroller, onEnd }) {
     const swallow = (e) => { e.preventDefault(); e.stopPropagation(); };
     window.addEventListener('click', swallow, { capture: true, once: true });
     setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 400);
-    const changed = commit && order(p.list) !== p.before;
-    onEnd?.(p.list, changed ? items(p.list).map((n) => n.dataset.sortId) : null);
+    const changed = commit && (p.list !== p.from || order(p.list) !== p.before);
+    onEnd?.(p.list, changed ? items(p.list).map((n) => n.dataset.sortId) : null, { id: p.item.dataset.sortId, from: p.from });
   }
 
   root.addEventListener('pointerdown', (e) => {
     if (drag || e.button !== 0 || !e.target.closest(handle)) return;
     const item = e.target.closest('[data-sort-id]');
     const list = item?.parentElement;
-    if (!item || !root.contains(list) || items(list).length < 2) return;
+    if (!item || !root.contains(list) || (items(list).length < 2 && !list.dataset.sortGroup)) return;
     const p = {
       item, list, id: e.pointerId, touch: e.pointerType !== 'mouse', x0: e.clientX, y0: e.clientY, y: e.clientY,
       top0: item.offsetTop, scroll0: scroller.scrollTop, started: false,

@@ -123,8 +123,10 @@ function pinBadge() {
 function pinnedSection() {
   // `pinned` is checked here too: a server without pinning ignores ?pinned=1 and lists every chat.
   const chats = (state.pinnedConvs || []).filter((c) => c.pinned);
-  if (!chats.length) return [];
   const ul = el('ul', 'conv-list pin-list');
+  ul.dataset.sortGroup = 'chats';
+  // Room to drop a chat into while none is pinned.
+  if (!chats.length) ul.append(el('li', 'pin-empty', '把对话拖到这里置顶，或用对话的 ⋯ 菜单'));
   for (const c of chats) {
     const li = convRow(c);
     li.dataset.sortId = c.id;
@@ -244,9 +246,13 @@ export function renderList() {
       group = g;
       ui.groups.append(el('h2', 'conv-group-title', g));
       ul = el('ul', 'conv-list');
+      // Any chat can be dragged up into 置顶对话 (search results stay as found).
+      if (!q) ul.dataset.sortGroup = 'chats';
       ui.groups.append(ul);
     }
-    ul.append(convRow(c));
+    const row = convRow(c);
+    if (!q) row.dataset.sortId = c.id;
+    ul.append(row);
   }
   if (state.listCursor) {
     const moreBtn = el('button', 'list-more', state.listLoading ? '加载中…' : '加载更多对话');
@@ -359,18 +365,22 @@ export async function setChatPinned(id, pinned) {
   }
 }
 
-/** A pinned chat was dragged: store the new order. */
-async function savePinnedOrder(ids) {
-  if (renderLater || !ids) renderList();
-  if (!ids) return;
-  const byId = new Map((state.pinnedConvs || []).map((c) => [c.id, c]));
-  state.pinnedConvs = ids.map((id) => byId.get(id)).filter(Boolean);
+/**
+ * A chat was dropped. Into 置顶对话: pinned there, at that place. From 置顶对话 into the other chats:
+ * unpinned. Among the other chats nothing changes (they are ordered by time).
+ */
+async function dropChat(list, ids, { id, from }) {
+  const toPinned = list.classList.contains('pin-list');
+  const wasPinned = from.classList.contains('pin-list');
+  if (!ids || (!toPinned && !wasPinned)) { renderList(); return; }
   try {
-    state.pinnedConvs = (await api('/api/conversations/order', { method: 'PUT', body: { ids } })).conversations;
+    if (toPinned !== wasPinned) await api(`/api/conversations/${id}`, { method: 'PATCH', body: { pinned: toPinned } });
+    if (toPinned) await api('/api/conversations/order', { method: 'PUT', body: { ids } });
+    if (toPinned !== wasPinned) toast(toPinned ? '已置顶' : '已取消置顶');
   } catch (err) {
-    if (err.status !== 401) toast(`排序没有保存：${err.message}`);
-    await refreshList();
+    if (err.status !== 401) toast(`没有保存：${err.message}`);
   }
+  await refreshList();
 }
 
 /**
@@ -383,9 +393,9 @@ export function initSidebar(h) {
   ({ state, api, toast, showBanner, updateChrome, store } = h);
   hooks = h;
   sorter = makeSortable(ui.groups, {
-    handle: '.proj-item, .pin-list .conv-item',
+    handle: '.proj-item, [data-sort-group] .conv-item',
     scroller: document.querySelector('.conv-nav'),
-    onEnd: (list, ids) => (list.classList.contains('pin-list') ? savePinnedOrder(ids) : saveOrder(list, ids)),
+    onEnd: (list, ids, drop) => (list.dataset.sortGroup ? dropChat(list, ids, drop) : saveOrder(list, ids)),
   });
   ui.groups.addEventListener('click', (e) => {
     if (e.target.closest('[data-action="new-project"]')) { hooks.newProject(); return; }
