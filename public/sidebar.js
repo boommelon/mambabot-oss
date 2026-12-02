@@ -119,9 +119,10 @@ function pinBadge() {
   return pin;
 }
 
-/** Pinned chats on top of everything, in the owner's order (drag to reorder). */
+/** Pinned chats above the others, in the owner's order (drag to reorder). */
 function pinnedSection() {
-  const chats = state.pinnedConvs || [];
+  // `pinned` is checked here too: a server without pinning ignores ?pinned=1 and lists every chat.
+  const chats = (state.pinnedConvs || []).filter((c) => c.pinned);
   if (!chats.length) return [];
   const ul = el('ul', 'conv-list pin-list');
   for (const c of chats) {
@@ -129,7 +130,9 @@ function pinnedSection() {
     li.dataset.sortId = c.id;
     ul.append(li);
   }
-  return [el('h2', 'conv-group-title', '置顶'), ul];
+  const title = el('h2', 'conv-group-title pin-title');
+  title.append(icon('pin', 13), el('span', '', '置顶对话'));
+  return [title, ul];
 }
 
 function convRow(c) {
@@ -144,7 +147,7 @@ function convRow(c) {
   const project = (state.query.trim() || c.pinned) && findProject(c.projectId);
   if (c.snippet || project) label.append(el('span', 'conv-snippet', c.snippet || `项目：${project.name}`));
   btn.append(label);
-  if (c.pinned && state.query.trim()) btn.append(pinBadge());
+  if (c.pinned) btn.append(pinBadge());
   if (c.running) {
     const dot = el('span', 'conv-running');
     dot.title = '回复中';
@@ -231,7 +234,7 @@ export function renderList() {
   listObserver.disconnect();
   ui.groups.replaceChildren();
   ui.convEmpty.hidden = true;
-  if (!q) ui.groups.append(...pinnedSection(), projectSection());
+  if (!q) ui.groups.append(projectSection(), ...pinnedSection());
   if (!list.length) ui.groups.append(el('p', 'conv-empty', q ? '没有匹配的对话' : (state.projects.length ? '项目之外还没有对话' : '还没有对话')));
   let group = null;
   let ul = null;

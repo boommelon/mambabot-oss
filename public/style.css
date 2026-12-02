@@ -752,7 +752,10 @@ a.account-link:hover { background: var(--hover); }
 .proj-chats { padding-left: 16px; }
 /* Pinned projects and drag to reorder (sortable.js): a long press on a phone, a drag with a mouse. */
 .proj-item, .pin-list .conv-item { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-.proj-pin { display: inline-flex; flex-shrink: 0; margin-left: auto; color: var(--text-3); }
+.proj-pin { display: inline-flex; flex-shrink: 0; margin-left: auto; color: var(--accent); }
+.pin-title { display: flex; align-items: center; gap: 4px; }
+.pin-title .ico { width: 13px; height: 13px; }
+.pin-list + .conv-group-title, .pin-list + .conv-empty { margin-top: 18px; }
 .proj-pin .ico { width: 14px; height: 14px; }
 .proj-pinned + .proj-list { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
 .sorting { cursor: grabbing; }
