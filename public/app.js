@@ -10,7 +10,7 @@ import {
   findMachine, folderPicker, initMachines, loadMachines, machines, onMachinesChange,
 } from './machines.js';
 import {
-  currentProject, findConv, initSidebar, refreshList, renderList, saveOpenProjects,
+  currentProject, findConv, initSidebar, refreshList, renderList, saveOpenProjects, setChatPinned,
 } from './sidebar.js';
 import { isDataImage, mdImage, remoteImageUrl } from './reader.js';
 import { highlight } from './highlight.js';
@@ -575,6 +575,7 @@ function convMenu(anchor, id) {
     { icon: 'share', label: '分享', run: () => openShare(id) },
     { icon: 'gauge', label: '上下文与花费', run: () => openStatus(id) },
     { icon: 'file', label: '导出 Markdown', run: () => exportMarkdown(id) },
+    { icon: 'pin', label: c?.pinned ? '取消置顶' : '置顶', run: () => setChatPinned(id, !c?.pinned) },
     { icon: 'pencil', label: '重命名', run: () => renameConversation(id, c?.title || '') },
     { icon: 'trash', label: '删除', danger: true, run: () => removeConversation(id, c?.title || '新对话') },
   ]);

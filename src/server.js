@@ -136,6 +136,7 @@ async function readBody(req) {
 const summary = (conv, runs) => ({
   id: conv.id, title: conv.title, updatedAt: conv.updatedAt, running: runs.isRunning(conv.id),
   settings: conv.settings || { model: null, effort: null }, projectId: conv.projectId || null,
+  pinned: Number.isFinite(conv.pin),
 });
 
 /** About 60 characters of message text around the first match of `q` (lowercase), or null. */
@@ -837,6 +838,19 @@ export async function createApp(cfg = loadConfig(), log = console) {
     });
   }
 
+  /** New order of the pinned chats (`ids`, top first); chats left out keep their place after them. */
+  async function orderPinned(req, res) {
+    const { ids } = await readBody(req);
+    if (!Array.isArray(ids)) throw new HttpError(400, '缺少对话顺序');
+    const rank = new Map(ids.map((id, i) => [String(id), i]));
+    const pinned = store.list().filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
+    const sorted = pinned.map((c, i) => [c, rank.has(c.id) ? rank.get(c.id) : ids.length + i]).sort((a, b) => a[1] - b[1]);
+    for (const [i, [c]] of sorted.entries()) {
+      if (c.pin !== i) { c.pin = i; await store.saveNow(c); }
+    }
+    return sendJson(res, 200, { conversations: sorted.map(([c]) => summary(c, runs)) });
+  }
+
   async function patchConversation(req, res, conv) {
     const body = await readBody(req);
     if (typeof body.title === 'string') {
@@ -859,7 +873,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (!conv.messages.some((m) => m.id === body.leafId)) throw new HttpError(400, '分支不存在');
       conv.leafId = body.leafId;
     }
-    store.touch(conv);
+    // Pinning goes to the top of the pinned chats and does not count as activity.
+    if (typeof body.pinned === 'boolean') {
+      if (body.pinned) {
+        const pins = store.list().map((c) => c.pin).filter(Number.isFinite);
+        if (!Number.isFinite(conv.pin)) conv.pin = pins.length ? Math.min(...pins) - 1 : 0;
+      } else delete conv.pin;
+    }
+    if (Object.keys(body).some((k) => k !== 'pinned')) store.touch(conv);
     await store.saveNow(conv);
     return sendJson(res, 200, { conversation: summary(conv, runs), leafId: conv.leafId });
   }
@@ -913,6 +934,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const project = url.searchParams.get('project');
     if (project === 'none') list = list.filter((c) => !c.projectId);
     else if (project) list = list.filter((c) => c.projectId === project);
+    // `pinned=1` the pinned chats in the owner's order (any project); `pinned=0` leaves them out
+    // of a list (the sidebar shows them in their own section).
+    const pinned = url.searchParams.get('pinned');
+    if (pinned === '1') list = list.filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
+    else if (pinned === '0') list = list.filter((c) => !Number.isFinite(c.pin));
     // Titles first; otherwise the text of any message (all branches), with a short excerpt.
     const snippets = new Map();
     if (q) {
@@ -1319,6 +1345,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (method === 'GET') return listConversations(res, url);
       if (method === 'POST') return createConversation(req, res);
     }
+    if (path === '/api/conversations/order' && method === 'PUT') return orderPinned(req, res);
     const modelsPayload = () => ({
       ...catalog.publicList(), prefs, runtimes: runtimeList(), defaultRuntime: runtimeId(defaultRuntime().provider, defaultRuntime().account),
     });

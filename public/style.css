@@ -751,12 +751,12 @@ a.account-link:hover { background: var(--hover); }
 .proj-empty { color: var(--text-2); }
 .proj-chats { padding-left: 16px; }
 /* Pinned projects and drag to reorder (sortable.js): a long press on a phone, a drag with a mouse. */
-.proj-item { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.proj-item, .pin-list .conv-item { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .proj-pin { display: inline-flex; flex-shrink: 0; margin-left: auto; color: var(--text-3); }
 .proj-pin .ico { width: 14px; height: 14px; }
 .proj-pinned + .proj-list { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
-.proj-list.sorting { cursor: grabbing; }
-.proj-li.dragging { position: relative; z-index: 5; border-radius: var(--radius); background: var(--surface-2); box-shadow: var(--shadow); }
+.sorting { cursor: grabbing; }
+.proj-li.dragging, .pin-list .conv-li.dragging { position: relative; z-index: 5; border-radius: var(--radius); background: var(--surface-2); box-shadow: var(--shadow); }
 .proj-new { color: var(--text-2); font-size: 13px; min-height: 34px; }
 .proj-new .ico { flex-shrink: 0; }
 .proj-chats .conv-empty { font-size: 13px; padding: 4px 10px; }

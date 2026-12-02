@@ -1,4 +1,5 @@
-// The sidebar: projects (pinned first, drag to reorder) with their chats, then the ungrouped
+// The sidebar: pinned chats (drag to reorder), projects (pinned first, drag to reorder) with
+// their chats, then the ungrouped
 // chats by date, search, and the project menu. Shares the page's `state`; the page passes in
 // what it owns (dialogs, opening a chat, the chat menu) through initSidebar.
 import { icon } from './icons.js';
@@ -25,14 +26,14 @@ const LIST_PAGE = 40;
 const listQuery = (extra) => {
   const p = new URLSearchParams({ limit: String(extra.limit || LIST_PAGE) });
   if (state.query.trim()) p.set('q', state.query.trim());
-  else p.set('project', 'none');
+  else { p.set('project', 'none'); p.set('pinned', '0'); }
   if (extra.before) p.set('before', extra.before);
   return `/api/conversations?${p}`;
 };
-const projectChats = (id) => api(`/api/conversations?project=${encodeURIComponent(id)}`).then((d) => d.conversations);
+const projectChats = (id) => api(`/api/conversations?project=${encodeURIComponent(id)}&pinned=0`).then((d) => d.conversations);
 
 export function findConv(id) {
-  return state.conversations.find((c) => c.id === id)
+  return state.conversations.find((c) => c.id === id) || (state.pinnedConvs || []).find((c) => c.id === id)
     || [...state.projectConvs.values()].flat().find((c) => c.id === id) || null;
 }
 export const findProject = (id) => (id && state.projects.find((p) => p.id === id)) || null;
@@ -44,11 +45,12 @@ export async function refreshList() {
   const seq = (state.listSeq = (state.listSeq || 0) + 1);
   try {
     const limit = Math.min(200, Math.max(LIST_PAGE, state.conversations.length));
-    const [data, proj] = await Promise.all([api(listQuery({ limit })), api('/api/projects')]);
+    const [data, proj, pins] = await Promise.all([api(listQuery({ limit })), api('/api/projects'), api('/api/conversations?pinned=1')]);
     const open = state.query.trim() ? [] : proj.projects.filter((p) => state.openProjects.has(p.id));
     const lists = await Promise.all(open.map(async (p) => [p.id, await projectChats(p.id)]));
     if (seq !== state.listSeq) return;
     state.conversations = data.conversations;
+    state.pinnedConvs = pins.conversations;
     state.listCursor = data.nextCursor;
     state.projects = proj.projects;
     state.defaultDir = proj.defaultDir;
@@ -110,6 +112,26 @@ function groupOf(iso) {
   return `${d.getFullYear()}年${d.getMonth() + 1}月`;
 }
 
+function pinBadge() {
+  const pin = el('span', 'proj-pin');
+  pin.title = '已置顶';
+  pin.append(icon('pin', 14), el('span', 'sr-only', '已置顶'));
+  return pin;
+}
+
+/** Pinned chats on top of everything, in the owner's order (drag to reorder). */
+function pinnedSection() {
+  const chats = state.pinnedConvs || [];
+  if (!chats.length) return [];
+  const ul = el('ul', 'conv-list pin-list');
+  for (const c of chats) {
+    const li = convRow(c);
+    li.dataset.sortId = c.id;
+    ul.append(li);
+  }
+  return [el('h2', 'conv-group-title', '置顶'), ul];
+}
+
 function convRow(c) {
   const li = el('li', `conv-li${state.conv?.id === c.id ? ' current' : ''}`);
   const btn = el('button', 'conv-item');
@@ -118,9 +140,11 @@ function convRow(c) {
   if (state.conv?.id === c.id) btn.setAttribute('aria-current', 'page');
   const label = el('span', 'conv-text');
   label.append(el('span', 'conv-title', c.title || '新对话'));
-  const project = state.query.trim() && findProject(c.projectId);
+  // Searching, or in the pinned section, a chat names its project.
+  const project = (state.query.trim() || c.pinned) && findProject(c.projectId);
   if (c.snippet || project) label.append(el('span', 'conv-snippet', c.snippet || `项目：${project.name}`));
   btn.append(label);
+  if (c.pinned && state.query.trim()) btn.append(pinBadge());
   if (c.running) {
     const dot = el('span', 'conv-running');
     dot.title = '回复中';
@@ -170,12 +194,7 @@ function projectSection() {
     // A project on one of the owner's computers names the machine, and says when it is offline.
     if (p.remote) label.append(el('span', `conv-snippet proj-machine${p.remote.online === false ? ' offline' : ''}`, `${p.remote.machine || '远程机器（已删除）'}${p.remote.online === false ? ' · 离线' : ''}`));
     btn.append(icon(open ? 'chevron-down' : 'chevron-right', 14), icon(p.remote ? 'monitor' : 'folder', 18), label);
-    if (p.pinned) {
-      const pin = el('span', 'proj-pin');
-      pin.title = '已置顶';
-      pin.append(icon('pin', 14));
-      btn.append(pin, el('span', 'sr-only', '已置顶'));
-    }
+    if (p.pinned) btn.append(pinBadge());
     if (p.running && !open) btn.append(el('span', 'conv-running'));
     const more = iconButton('more', `项目“${p.name}”的选项`, 'icon-btn conv-more proj-more');
     more.dataset.project = p.id;
@@ -212,7 +231,7 @@ export function renderList() {
   listObserver.disconnect();
   ui.groups.replaceChildren();
   ui.convEmpty.hidden = true;
-  if (!q) ui.groups.append(projectSection());
+  if (!q) ui.groups.append(...pinnedSection(), projectSection());
   if (!list.length) ui.groups.append(el('p', 'conv-empty', q ? '没有匹配的对话' : (state.projects.length ? '项目之外还没有对话' : '还没有对话')));
   let group = null;
   let ul = null;
@@ -326,6 +345,31 @@ async function saveOrder(list, ids) {
   }
 }
 
+/** Pin or unpin a chat (its menu); pinned chats sit in their own section at the top. */
+export async function setChatPinned(id, pinned) {
+  try {
+    await api(`/api/conversations/${id}`, { method: 'PATCH', body: { pinned } });
+    await refreshList();
+    toast(pinned ? '已置顶' : '已取消置顶');
+  } catch (err) {
+    if (err.status !== 401) toast(err.message);
+  }
+}
+
+/** A pinned chat was dragged: store the new order. */
+async function savePinnedOrder(ids) {
+  if (renderLater || !ids) renderList();
+  if (!ids) return;
+  const byId = new Map((state.pinnedConvs || []).map((c) => [c.id, c]));
+  state.pinnedConvs = ids.map((id) => byId.get(id)).filter(Boolean);
+  try {
+    state.pinnedConvs = (await api('/api/conversations/order', { method: 'PUT', body: { ids } })).conversations;
+  } catch (err) {
+    if (err.status !== 401) toast(`排序没有保存：${err.message}`);
+    await refreshList();
+  }
+}
+
 /**
  * @param h.state  the page's shared state
  * @param h.api / toast / showBanner / updateChrome / store  the page's helpers
@@ -335,7 +379,11 @@ async function saveOrder(list, ids) {
 export function initSidebar(h) {
   ({ state, api, toast, showBanner, updateChrome, store } = h);
   hooks = h;
-  sorter = makeSortable(ui.groups, { handle: '.proj-item', scroller: document.querySelector('.conv-nav'), onEnd: saveOrder });
+  sorter = makeSortable(ui.groups, {
+    handle: '.proj-item, .pin-list .conv-item',
+    scroller: document.querySelector('.conv-nav'),
+    onEnd: (list, ids) => (list.classList.contains('pin-list') ? savePinnedOrder(ids) : saveOrder(list, ids)),
+  });
   ui.groups.addEventListener('click', (e) => {
     if (e.target.closest('[data-action="new-project"]')) { hooks.newProject(); return; }
     const pmore = e.target.closest('.proj-more');

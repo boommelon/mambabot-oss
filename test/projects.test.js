@@ -138,3 +138,24 @@ test('projects keep the owner\'s order, pinned ones first', async () => {
   assert.equal((await put({})).status, 400);
   assert.equal((await request(ctx.port, 'POST', '/api/projects/order', { body: { ids }, cookie })).status, 405);
 });
+
+test('chats can be pinned and reordered, without counting as activity', async () => {
+  const ids = [];
+  for (let i = 0; i < 3; i += 1) ids.push((await post('/api/conversations', {})).json.conversation.id);
+  const patch = (id, body) => request(ctx.port, 'PATCH', `/api/conversations/${id}`, { body, cookie });
+  const before = (await get('/api/conversations')).json.conversations.find((c) => c.id === ids[0]).updatedAt;
+  for (const id of ids) assert.equal((await patch(id, { pinned: true })).status, 200);
+  const pinned = async () => (await get('/api/conversations?pinned=1')).json.conversations.map((c) => c.id);
+  assert.deepEqual(await pinned(), [ids[2], ids[1], ids[0]], 'a newly pinned chat goes on top');
+  const all = (await get('/api/conversations')).json.conversations;
+  assert.equal(all.find((c) => c.id === ids[0]).updatedAt, before);
+  assert.ok(all.find((c) => c.id === ids[0]).pinned);
+  assert.ok(!(await get('/api/conversations?project=none&pinned=0')).json.conversations.some((c) => ids.includes(c.id)));
+
+  const res = await request(ctx.port, 'PUT', '/api/conversations/order', { body: { ids: [ids[0], ids[2], ids[1]] }, cookie });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(await pinned(), [ids[0], ids[2], ids[1]]);
+  await patch(ids[2], { pinned: false });
+  assert.deepEqual(await pinned(), [ids[0], ids[1]]);
+  assert.ok((await get('/api/conversations?project=none&pinned=0')).json.conversations.some((c) => c.id === ids[2]));
+});
