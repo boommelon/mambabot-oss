@@ -115,3 +115,69 @@ test('file panel: tree and previews stay inside the project and skip secrets', a
   assert.equal((await get('/api/projects/default')).status, 404);
   assert.equal((await request(ctx.port, 'GET', `${base}/tree`)).status, 401);
 });
+
+test('projects keep the owner\'s order, pinned ones first', async () => {
+  const ids = [];
+  for (const name of ['甲', '乙', '丙']) ids.push((await post('/api/projects', { name: `排序-${name}` })).json.project.id);
+  const mine = (list) => list.map((p) => p.id).filter((id) => ids.includes(id));
+  const put = (body) => request(ctx.port, 'PUT', '/api/projects/order', { body, cookie });
+
+  let res = await put({ ids: [ids[2], ids[0], ids[1]] });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(mine(res.json.projects), [ids[2], ids[0], ids[1]]);
+
+  res = await request(ctx.port, 'PATCH', `/api/projects/${ids[1]}`, { body: { pinned: true }, cookie });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(mine(res.json.projects), [ids[1], ids[2], ids[0]]);
+  assert.equal(res.json.projects.find((p) => p.id === ids[1]).name, '排序-乙', 'pinning keeps the name');
+
+  // The order survives a restart of the store (it is in projects.json).
+  assert.deepEqual(mine((await get('/api/projects')).json.projects), [ids[1], ids[2], ids[0]]);
+  res = await request(ctx.port, 'PATCH', `/api/projects/${ids[1]}`, { body: { pinned: false }, cookie });
+  assert.deepEqual(mine(res.json.projects), [ids[2], ids[0], ids[1]]);
+  assert.equal((await put({})).status, 400);
+  assert.equal((await request(ctx.port, 'POST', '/api/projects/order', { body: { ids }, cookie })).status, 405);
+});
+
+test('chats can be pinned and reordered, without counting as activity', async () => {
+  const ids = [];
+  for (let i = 0; i < 3; i += 1) ids.push((await post('/api/conversations', {})).json.conversation.id);
+  const patch = (id, body) => request(ctx.port, 'PATCH', `/api/conversations/${id}`, { body, cookie });
+  const before = (await get('/api/conversations')).json.conversations.find((c) => c.id === ids[0]).updatedAt;
+  for (const id of ids) assert.equal((await patch(id, { pinned: true })).status, 200);
+  const pinned = async () => (await get('/api/conversations?pinned=1')).json.conversations.map((c) => c.id);
+  assert.deepEqual(await pinned(), [ids[2], ids[1], ids[0]], 'a newly pinned chat goes on top');
+  const all = (await get('/api/conversations')).json.conversations;
+  assert.equal(all.find((c) => c.id === ids[0]).updatedAt, before);
+  assert.ok(all.find((c) => c.id === ids[0]).pinned);
+  assert.ok(!(await get('/api/conversations?project=none&pinned=0')).json.conversations.some((c) => ids.includes(c.id)));
+
+  const res = await request(ctx.port, 'PUT', '/api/conversations/order', { body: { ids: [ids[0], ids[2], ids[1]] }, cookie });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(await pinned(), [ids[0], ids[2], ids[1]]);
+  await patch(ids[2], { pinned: false });
+  assert.deepEqual(await pinned(), [ids[0], ids[1]]);
+  assert.ok((await get('/api/conversations?project=none&pinned=0')).json.conversations.some((c) => c.id === ids[2]));
+});
+
+test('the page addresses its scripts and styles by version, cached for good', async () => {
+  const { createHash } = await import('node:crypto');
+  const page = await request(ctx.port, 'GET', '/');
+  assert.equal(page.status, 200);
+  assert.equal(page.headers['cache-control'], 'no-cache');
+  const map = page.text.match(/<script type="importmap">(.*?)<\/script>/)[1];
+  const hash = createHash('sha256').update(map).digest('base64');
+  assert.ok(page.headers['content-security-policy'].includes(`'sha256-${hash}'`), 'the CSP allows exactly this import map');
+  const { imports } = JSON.parse(map);
+  assert.match(imports['/sidebar.js'], /^\/sidebar\.js\?v=[\w-]+$/);
+  assert.ok(page.text.indexOf('importmap') < page.text.indexOf('modulepreload'), 'the map comes before any module');
+  assert.ok(page.text.includes(`src="${imports['/app.js']}"`) && /href="\/style\.css\?v=/.test(page.text));
+
+  const asset = await request(ctx.port, 'GET', imports['/sidebar.js']);
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers['cache-control'], /immutable/);
+  // An outdated version (or none) is not cached for good.
+  assert.equal((await request(ctx.port, 'GET', '/sidebar.js?v=old')).headers['cache-control'], 'no-cache');
+  assert.equal((await request(ctx.port, 'GET', '/sidebar.js')).headers['cache-control'], 'no-cache');
+  assert.equal((await request(ctx.port, 'GET', '/', { headers: { 'If-None-Match': page.headers.etag } })).status, 304);
+});

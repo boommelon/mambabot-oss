@@ -522,6 +522,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .bp-overlay .btn-primary { background: #fff; color: #111; }
 .bp-typebar { display: flex; gap: 6px; margin: 8px 12px 0; }
 .bp-typebar input { flex: 1; min-width: 0; min-height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); }
+.bp-typebar #bp-drag[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .bp-foot { display: flex; align-items: center; gap: 10px; padding: 10px 12px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 .bp-foot-text { flex: 1; margin: 0; font-size: 13px; color: var(--text-2); line-height: 1.45; }
 .bp-foot .btn { flex-shrink: 0; }
@@ -572,6 +573,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .usage-fill.warn { background: var(--warn); }
 .usage-fill.crit { background: var(--danger); }
 .usage-reset { margin: 6px 0 0; font-size: 12px; color: var(--text-2); }
+.usage-resets { margin-top: 14px; }
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 14px; }
 .kv dt { color: var(--text-2); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
@@ -748,6 +750,19 @@ a.account-link:hover { background: var(--hover); }
 .proj-item > .ico, .proj-empty > .ico { flex-shrink: 0; color: var(--text-2); }
 .proj-empty { color: var(--text-2); }
 .proj-chats { padding-left: 16px; }
+/* Pinned projects and drag to reorder (sortable.js): a long press on a phone, a drag with a mouse. */
+.proj-item, [data-sort-group] .conv-item { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.proj-pin { display: inline-flex; flex-shrink: 0; margin-left: auto; color: var(--accent); }
+.pin-title { display: flex; align-items: center; gap: 4px; }
+.pin-title .ico { width: 13px; height: 13px; }
+.pin-empty { list-style: none; margin: 2px 4px; padding: 10px; border: 1px dashed var(--border-strong); border-radius: var(--radius); font-size: 12px; color: var(--text-3); text-align: center; }
+.pin-list:has(> [data-sort-id]) > .pin-empty { display: none; }
+.pin-list.sorting { border-radius: var(--radius); background: var(--accent-soft); }
+.pin-list + .conv-group-title, .pin-list + .conv-empty { margin-top: 18px; }
+.proj-pin .ico { width: 14px; height: 14px; }
+.proj-pinned + .proj-list { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
+.sorting { cursor: grabbing; }
+.proj-li.dragging, .conv-li.dragging { position: relative; z-index: 5; border-radius: var(--radius); background: var(--surface-2); box-shadow: var(--shadow); }
 .proj-new { color: var(--text-2); font-size: 13px; min-height: 34px; }
 .proj-new .ico { flex-shrink: 0; }
 .proj-chats .conv-empty { font-size: 13px; padding: 4px 10px; }

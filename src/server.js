@@ -1,5 +1,6 @@
 import http from 'node:http';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -99,7 +100,12 @@ class HttpError extends Error {
 }
 
 function sendJson(res, status, body, headers = {}) {
-  const data = JSON.stringify(body);
+  let data = JSON.stringify(body);
+  // Full conversations run to ~1 MB; gzip cuts that to about a third over slow links.
+  if (data.length > 8192 && /\bgzip\b/.test(res.req?.headers['accept-encoding'] || '')) {
+    data = gzipSync(data, { level: 6 });
+    headers = { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' };
+  }
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(data);
 }
@@ -131,6 +137,7 @@ async function readBody(req) {
 const summary = (conv, runs) => ({
   id: conv.id, title: conv.title, updatedAt: conv.updatedAt, running: runs.isRunning(conv.id),
   settings: conv.settings || { model: null, effort: null }, projectId: conv.projectId || null,
+  pinned: Number.isFinite(conv.pin),
 });
 
 /** About 60 characters of message text around the first match of `q` (lowercase), or null. */
@@ -832,6 +839,19 @@ export async function createApp(cfg = loadConfig(), log = console) {
     });
   }
 
+  /** New order of the pinned chats (`ids`, top first); chats left out keep their place after them. */
+  async function orderPinned(req, res) {
+    const { ids } = await readBody(req);
+    if (!Array.isArray(ids)) throw new HttpError(400, '缺少对话顺序');
+    const rank = new Map(ids.map((id, i) => [String(id), i]));
+    const pinned = store.list().filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
+    const sorted = pinned.map((c, i) => [c, rank.has(c.id) ? rank.get(c.id) : ids.length + i]).sort((a, b) => a[1] - b[1]);
+    for (const [i, [c]] of sorted.entries()) {
+      if (c.pin !== i) { c.pin = i; await store.saveNow(c); }
+    }
+    return sendJson(res, 200, { conversations: sorted.map(([c]) => summary(c, runs)) });
+  }
+
   async function patchConversation(req, res, conv) {
     const body = await readBody(req);
     if (typeof body.title === 'string') {
@@ -854,7 +874,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (!conv.messages.some((m) => m.id === body.leafId)) throw new HttpError(400, '分支不存在');
       conv.leafId = body.leafId;
     }
-    store.touch(conv);
+    // Pinning goes to the top of the pinned chats and does not count as activity.
+    if (typeof body.pinned === 'boolean') {
+      if (body.pinned) {
+        const pins = store.list().map((c) => c.pin).filter(Number.isFinite);
+        if (!Number.isFinite(conv.pin)) conv.pin = pins.length ? Math.min(...pins) - 1 : 0;
+      } else delete conv.pin;
+    }
+    if (Object.keys(body).some((k) => k !== 'pinned')) store.touch(conv);
     await store.saveNow(conv);
     return sendJson(res, 200, { conversation: summary(conv, runs), leafId: conv.leafId });
   }
@@ -908,6 +935,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const project = url.searchParams.get('project');
     if (project === 'none') list = list.filter((c) => !c.projectId);
     else if (project) list = list.filter((c) => c.projectId === project);
+    // `pinned=1` the pinned chats in the owner's order (any project); `pinned=0` leaves them out
+    // of a list (the sidebar shows them in their own section).
+    const pinned = url.searchParams.get('pinned');
+    if (pinned === '1') list = list.filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
+    else if (pinned === '0') list = list.filter((c) => !Number.isFinite(c.pin));
     // Titles first; otherwise the text of any message (all branches), with a short excerpt.
     const snippets = new Map();
     if (q) {
@@ -980,9 +1012,20 @@ export async function createApp(cfg = loadConfig(), log = console) {
     throw new HttpError(405, '不支持的请求方法');
   }
 
-  const projectView = (p) => {
-    const convs = store.list().filter((c) => c.projectId === p.id);
-    const view = { ...p, conversations: convs.length, running: convs.some((c) => runs.isRunning(c.id)) };
+  /** Chat count and running state per project, in one pass over the chats. */
+  const projectStats = () => {
+    const stats = new Map();
+    for (const c of store.list()) {
+      if (!c.projectId) continue;
+      const s = stats.get(c.projectId) || { conversations: 0, running: false };
+      s.conversations += 1;
+      s.running ||= runs.isRunning(c.id);
+      stats.set(c.projectId, s);
+    }
+    return stats;
+  };
+  const projectView = (p, stats = projectStats()) => {
+    const view = { ...p, conversations: 0, running: false, ...stats.get(p.id) };
     if (p.remote) {
       const m = machines.get(p.remote.machineId);
       const mv = m ? machines.view(m) : null;
@@ -993,7 +1036,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
     }
     return view;
   };
-  const projectsPayload = () => ({ projects: projects.list().map(projectView), defaultDir: cfg.claudeCwd });
+  const projectsPayload = () => {
+    const stats = projectStats();
+    return { projects: projects.list().map((p) => projectView(p, stats)), defaultDir: cfg.claudeCwd };
+  };
 
   /** Projects, and read-only browsing of a project's directory (or the default one). */
   async function projectsApi(req, res, url, method) {
@@ -1027,12 +1073,18 @@ export async function createApp(cfg = loadConfig(), log = console) {
       }
       throw new HttpError(405, '不支持的请求方法');
     }
+    if (path === '/api/projects/order') {
+      if (method !== 'PUT') throw new HttpError(405, '不支持的请求方法');
+      const body = await readBody(req);
+      return wrap(async () => { await projects.reorder(body.ids); return sendJson(res, 200, projectsPayload()); });
+    }
     const pm = path.match(/^\/api\/projects\/([^/]+)(?:\/(tree|file|raw|part))?$/);
     if (!pm || !(ID_RE.test(pm[1]) || (pm[1] === DEFAULT_ROOT && pm[2]))) throw new HttpError(404, '接口不存在');
     const [, key, action] = pm;
     if (!action && method === 'PATCH') {
       const body = await readBody(req);
-      return wrap(async () => { await projects.rename(key, body.name); return sendJson(res, 200, projectsPayload()); });
+      const pinned = body.pinned === undefined ? undefined : Boolean(body.pinned);
+      return wrap(async () => { await projects.update(key, { name: body.name, pinned }); return sendJson(res, 200, projectsPayload()); });
     }
     if (!action && method === 'DELETE') {
       if (!projects.get(key)) throw new HttpError(404, '项目不存在');
@@ -1294,6 +1346,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (method === 'GET') return listConversations(res, url);
       if (method === 'POST') return createConversation(req, res);
     }
+    if (path === '/api/conversations/order' && method === 'PUT') return orderPinned(req, res);
     const modelsPayload = () => ({
       ...catalog.publicList(), prefs, runtimes: runtimeList(), defaultRuntime: runtimeId(defaultRuntime().provider, defaultRuntime().account),
     });
@@ -1509,6 +1562,44 @@ export async function createApp(cfg = loadConfig(), log = console) {
   // Static files are revalidated (ETag) instead of re-sent, and text is gzipped once per version:
   // the page is used from phones far from the server.
   const gzipCache = new Map();
+  const versionOf = (st) => `${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}`;
+
+  /**
+   * The page, with every top-level script and style addressed as `/<file>?v=<version>` (an import
+   * map covers the modules' own imports). Those answers are cached for good, so opening the page
+   * again costs one request for this file instead of one revalidation per module, each a round
+   * trip across the Pacific for a phone in China. The import map is inline, so the CSP names its hash.
+   */
+  async function serveIndex(req, res) {
+    const names = (await readdir(PUBLIC_DIR)).filter((n) => /^[\w.-]+\.(js|css)$/.test(n));
+    const versions = new Map(await Promise.all(names.map(async (n) => [n, versionOf(await stat(join(PUBLIC_DIR, n)))])));
+    const url = (n) => `/${n}?v=${versions.get(n)}`;
+    const map = JSON.stringify({ imports: Object.fromEntries(names.filter((n) => n.endsWith('.js')).map((n) => [`/${n}`, url(n)])) });
+    let html = await readFile(join(PUBLIC_DIR, 'index.html'), 'utf8');
+    html = html.replace(/(href|src)="\/([\w.-]+\.(?:js|css))"/g, (m, attr, n) => (versions.has(n) ? `${attr}="${url(n)}"` : m));
+    // Before the first module (preload) so that every module resolves through it.
+    html = html.replace(/(\s*)(<link rel="modulepreload"|<script type="module")/, `$1<script type="importmap">${map}</script>$1$2`);
+    const hash = createHash('sha256').update(map).digest('base64');
+    const csp = String(res.getHeader('Content-Security-Policy') || SECURITY_HEADERS['Content-Security-Policy']);
+    const etag = `"${createHash('sha1').update(html).digest('base64url').slice(0, 20)}"`;
+    const headers = {
+      'Content-Type': MIME['.html'], ETag: etag, Vary: 'Accept-Encoding', 'Cache-Control': 'no-cache',
+      'Content-Security-Policy': csp.replace("script-src 'self'", `script-src 'self' 'sha256-${hash}'`),
+    };
+    const tags = String(req.headers['if-none-match'] || '').split(',').map((t) => t.trim().replace(/^W\//, ''));
+    if (tags.includes(etag)) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    let data = Buffer.from(html);
+    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+      data = gzipSync(data, { level: 6 });
+      headers['Content-Encoding'] = 'gzip';
+    }
+    headers['Content-Length'] = data.length;
+    res.writeHead(200, headers);
+    return res.end(req.method === 'HEAD' ? undefined : data);
+  }
   async function serveStatic(req, res, path) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: '不支持的请求方法' });
     let rel;
@@ -1528,11 +1619,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
     } catch {
       return sendJson(res, 404, { error: '未找到' });
     }
-    const etag = `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
-    // Vendored libraries live under a versioned path and never change in place.
+    if (rel === 'index.html') return serveIndex(req, res);
+    const etag = `"${versionOf(st)}"`;
+    // Vendored libraries live under a versioned path and never change in place; the page asks
+    // for its own scripts and styles as `?v=<version>` (serveIndex), which never change either.
+    const versioned = new URL(req.url, 'http://local').searchParams.get('v') === versionOf(st);
     const headers = {
       'Content-Type': type, ETag: etag, Vary: 'Accept-Encoding',
-      'Cache-Control': rel.startsWith('vendor/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'Cache-Control': rel.startsWith('vendor/') || versioned ? 'public, max-age=31536000, immutable' : 'no-cache',
     };
     // pdf.js decodes some image formats with WebAssembly inside its worker; the page itself keeps the strict CSP.
     if (rel.startsWith('vendor/pdfjs/') && (ext === '.mjs' || ext === '.js')) {

@@ -45,14 +45,17 @@ export class ProjectStore {
   async load() {
     const data = await readJson(this.file, {});
     this.items = Array.isArray(data.projects) ? data.projects.filter((p) => p && p.id && p.dir) : [];
+    // Files written before projects could be reordered: start from the creation order.
+    if (!data.ordered) this.items.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
   save() {
-    return writeJsonAtomic(this.file, { projects: this.items });
+    return writeJsonAtomic(this.file, { ordered: true, projects: this.items });
   }
 
+  /** The owner's order (drag to sort in the sidebar), pinned projects first. */
   list() {
-    return this.items.slice().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return [...this.items.filter((p) => p.pinned), ...this.items.filter((p) => !p.pinned)];
   }
 
   get(id) {
@@ -103,12 +106,28 @@ export class ProjectStore {
     }
   }
 
-  async rename(id, rawName) {
+  /** Name and/or pinned state; fields left out stay as they are. */
+  async update(id, { name, pinned } = {}) {
     const project = this.get(id);
     if (!project) throw new FileError(404, '项目不存在');
-    project.name = projectName(rawName);
+    if (name !== undefined) project.name = projectName(name);
+    if (pinned !== undefined) {
+      if (pinned) project.pinned = true; else delete project.pinned;
+    }
     await this.save();
     return project;
+  }
+
+  /**
+   * New sidebar order: `ids` lists projects in the order wanted; any it leaves out keep their
+   * place after them. Pinned projects still come first in `list()`.
+   */
+  async reorder(ids) {
+    if (!Array.isArray(ids)) throw new FileError(400, '缺少项目顺序');
+    const rank = new Map(ids.map((id, i) => [String(id), i]));
+    const pos = (p, i) => (rank.has(p.id) ? rank.get(p.id) : ids.length + i);
+    this.items = this.items.map((p, i) => [p, pos(p, i)]).sort((a, b) => a[1] - b[1]).map(([p]) => p);
+    await this.save();
   }
 
   /** The directory itself stays on disk. */

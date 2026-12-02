@@ -35,6 +35,7 @@ export function normalizeUsage(raw) {
   }
   const xu = rl.extra_usage || {};
   return {
+    resets: normalizeResets(rl),
     available: raw?.rate_limits_available !== false && limits.length > 0,
     plan: raw?.subscription_type ? String(raw.subscription_type) : null,
     limits,
@@ -43,6 +44,36 @@ export function normalizeUsage(raw) {
       utilization: pct(xu.utilization),
       spendLimitReached: Boolean(xu.spend_limit_reached),
     },
+  };
+}
+
+/**
+ * Limit resets the plan offers (Claude Code's `/limit-reset`): `cedar_ember` holds reset grants
+ * ("cards", each with resets left and a use-by date), `juniper_tide` the older once-a-week
+ * session reset. Both are null when the account has none, or when the server leaves them out of
+ * this plain usage read; `null` here means "not reported", not "zero".
+ */
+export function normalizeResets(rl) {
+  const ce = rl?.cedar_ember;
+  const jt = rl?.juniper_tide;
+  if ((!ce || typeof ce !== 'object') && (!jt || typeof jt !== 'object')) return null;
+  const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+  const grants = Array.isArray(ce?.grants) ? ce.grants.filter((g) => g && typeof g === 'object').map((g) => ({
+    label: g.label ? String(g.label) : null,
+    type: g.type ? String(g.type) : null,
+    left: count(g.resets_left),
+    total: count(g.resets_total),
+    endsAt: isoOrNull(g.ends_at),
+    usableNow: Boolean(g.usable_now),
+    paused: Boolean(g.paused),
+  })) : [];
+  return {
+    eligible: Boolean(ce?.eligible || jt?.eligible),
+    grants,
+    left: grants.reduce((n, g) => n + (g.paused ? 0 : g.left || 0), 0),
+    session: jt && typeof jt === 'object' ? {
+      available: Boolean(jt.available), nextAvailableAt: isoOrNull(jt.next_available_at), perWeek: count(jt.resets_per_week),
+    } : null,
   };
 }
 
@@ -83,7 +114,7 @@ export class AccountService {
         '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
         '--no-session-persistence', '--permission-mode', 'manual', '--permission-prompt-tool', 'stdio',
       ], { cwd: this.cfg.claudeCwd, env: claudeEnv(this.dir), stdio: ['pipe', 'pipe', 'ignore'] });
-      const send = (id, subtype) => child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype } })}\n`);
+      const send = (id, subtype, extra = {}) => child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype, ...extra } })}\n`);
       let init = null;
       let buf = '';
       let done = false;
@@ -114,7 +145,8 @@ export class AccountService {
             if (r.subtype !== 'success') return finish(new Error(r.error || 'initialize 失败'));
             init = r.response || {};
             this.catalog?.update(init.models);
-            send('acct_usage', 'get_usage');
+            // The page shows only plan limits: skip the scan of a week of local transcripts.
+            send('acct_usage', 'get_usage', { skip_behaviors: true });
           } else if (r.request_id === 'acct_usage') {
             const acct = init.account || {};
             this.data = {
@@ -125,7 +157,7 @@ export class AccountService {
                 provider: acct.apiProvider ? String(acct.apiProvider) : null,
               },
               version: init.claude_code_version ? String(init.claude_code_version) : null,
-              usage: r.subtype === 'success' ? normalizeUsage(r.response) : { available: false, limits: [], extraUsage: { enabled: false } },
+              usage: r.subtype === 'success' ? normalizeUsage(r.response) : { available: false, limits: [], extraUsage: { enabled: false }, resets: null },
               commands: normalizeCommands(init.commands),
               fetchedAt: new Date().toISOString(),
             };

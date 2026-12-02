@@ -2,17 +2,12 @@
 // alias in its ~/.ssh/config and browsed read-only over SFTP (see src/machines.js). This module
 // keeps the list, renders the settings section and the folder picker of the project dialog.
 import { icon } from './icons.js';
+import { el } from './dom.js';
 
 let h = null;
 const cache = { machines: [], sshHosts: [], loaded: false, loading: null };
 const listeners = new Set();
 
-const el = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined && text !== null) n.textContent = text;
-  return n;
-};
 const enc = encodeURIComponent;
 
 export function initMachines(hooks) { h = hooks; }

@@ -2,6 +2,7 @@
 // streamed live, stdin and stop) and, in the same list, every command Claude ran in this
 // chat with its output.
 import { icon } from './icons.js';
+import { el } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -19,12 +20,6 @@ const st = {
   claudeSig: '', history: [], histAt: -1, stick: true,
 };
 
-const el = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-};
 const base = () => `/api/terminal/${encodeURIComponent(st.key)}`;
 const running = () => st.entries.find((e) => e.status === 'running') || null;
 

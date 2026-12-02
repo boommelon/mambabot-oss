@@ -67,6 +67,24 @@ test('usage payload is reduced to limits with reset times', () => {
     { kind: 'weekly_scoped', group: 'weekly', percent: 5, scope: 'Opus' },
   ] } });
   assert.deepEqual(scoped.limits.map((l) => l.scope), ['Fable', 'Opus']);
+  assert.equal(u.resets, null, 'no reset block: not reported, rather than zero');
+});
+
+test('limit resets: grants with resets left and the weekly session reset', () => {
+  const { resets } = normalizeUsage({ rate_limits: {
+    five_hour: { utilization: 100 },
+    cedar_ember: { eligible: true, grants: [
+      { id: 'g1', type: 'five_hour', resets_total: 3, resets_left: 2, ends_at: '2026-12-20T00:00:00Z', usable_now: true, paused: false },
+      { id: 'g2', label: 'Fable reset', type: 'fable', resets_total: 1, resets_left: 1, paused: true },
+      null,
+    ] },
+    juniper_tide: { eligible: true, available: false, next_available_at: '2026-12-05T03:00:00Z', resets_per_week: 1 },
+  } });
+  assert.equal(resets.eligible, true);
+  assert.equal(resets.left, 2, 'a paused grant does not count');
+  assert.deepEqual(resets.grants.map((g) => [g.type, g.left, g.total, g.usableNow, g.paused]), [['five_hour', 2, 3, true, false], ['fable', 1, 1, false, true]]);
+  assert.equal(resets.grants[0].endsAt, '2026-12-20T00:00:00.000Z');
+  assert.deepEqual(resets.session, { available: false, nextAvailableAt: '2026-12-05T03:00:00.000Z', perWeek: 1 });
 });
 
 test('account, usage and commands come from the CLI and need a session', async () => {

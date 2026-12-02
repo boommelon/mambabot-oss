@@ -7,6 +7,7 @@ import { icon } from './icons.js';
 import {
   fmtSize, hasSourceToggle, hostSource, projectSource, remoteSource, renderPreview, uploadSource,
 } from './reader.js';
+import { el } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -36,12 +37,6 @@ const st = {
   seq: 0,
 };
 
-const el = (tag, cls, text) => {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-};
 const base = () => `/api/projects/${encodeURIComponent(st.key)}`;
 const q = (path) => `?path=${encodeURIComponent(path)}`;
 

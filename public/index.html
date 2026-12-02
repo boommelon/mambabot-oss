@@ -9,6 +9,23 @@
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
+  <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
+  <link rel="modulepreload" href="/icons.js">
+  <link rel="modulepreload" href="/dom.js">
+  <link rel="modulepreload" href="/markdown.js">
+  <link rel="modulepreload" href="/highlight.js">
+  <link rel="modulepreload" href="/reader.js">
+  <link rel="modulepreload" href="/files.js">
+  <link rel="modulepreload" href="/machines.js">
+  <link rel="modulepreload" href="/browser.js">
+  <link rel="modulepreload" href="/terminal.js">
+  <link rel="modulepreload" href="/extras.js">
+  <link rel="modulepreload" href="/resize.js">
+  <link rel="modulepreload" href="/conversation-load.js">
+  <link rel="modulepreload" href="/side.js">
+  <link rel="modulepreload" href="/drafts.js">
+  <link rel="modulepreload" href="/sortable.js">
+  <link rel="modulepreload" href="/sidebar.js">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -144,6 +161,7 @@
         </div>
       </div>
       <div id="bp-typebar" class="bp-typebar" hidden>
+        <button id="bp-drag" type="button" class="btn btn-ghost btn-sm" aria-pressed="false" title="拖动时移动画面，而不是操作网页" hidden>移动画面</button>
         <label for="bp-type" class="sr-only">输入到浏览器</label>
         <input id="bp-type" type="text" placeholder="输入文字发送到浏览器" autocomplete="off" spellcheck="false">
         <button id="bp-type-send" type="button" class="btn btn-ghost btn-sm">发送</button>
