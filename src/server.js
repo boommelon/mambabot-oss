@@ -1,5 +1,6 @@
 import http from 'node:http';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -1561,6 +1562,44 @@ export async function createApp(cfg = loadConfig(), log = console) {
   // Static files are revalidated (ETag) instead of re-sent, and text is gzipped once per version:
   // the page is used from phones far from the server.
   const gzipCache = new Map();
+  const versionOf = (st) => `${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}`;
+
+  /**
+   * The page, with every top-level script and style addressed as `/<file>?v=<version>` (an import
+   * map covers the modules' own imports). Those answers are cached for good, so opening the page
+   * again costs one request for this file instead of one revalidation per module, each a round
+   * trip across the Pacific for a phone in China. The import map is inline, so the CSP names its hash.
+   */
+  async function serveIndex(req, res) {
+    const names = (await readdir(PUBLIC_DIR)).filter((n) => /^[\w.-]+\.(js|css)$/.test(n));
+    const versions = new Map(await Promise.all(names.map(async (n) => [n, versionOf(await stat(join(PUBLIC_DIR, n)))])));
+    const url = (n) => `/${n}?v=${versions.get(n)}`;
+    const map = JSON.stringify({ imports: Object.fromEntries(names.filter((n) => n.endsWith('.js')).map((n) => [`/${n}`, url(n)])) });
+    let html = await readFile(join(PUBLIC_DIR, 'index.html'), 'utf8');
+    html = html.replace(/(href|src)="\/([\w.-]+\.(?:js|css))"/g, (m, attr, n) => (versions.has(n) ? `${attr}="${url(n)}"` : m));
+    // Before the first module (preload) so that every module resolves through it.
+    html = html.replace(/(\s*)(<link rel="modulepreload"|<script type="module")/, `$1<script type="importmap">${map}</script>$1$2`);
+    const hash = createHash('sha256').update(map).digest('base64');
+    const csp = String(res.getHeader('Content-Security-Policy') || SECURITY_HEADERS['Content-Security-Policy']);
+    const etag = `"${createHash('sha1').update(html).digest('base64url').slice(0, 20)}"`;
+    const headers = {
+      'Content-Type': MIME['.html'], ETag: etag, Vary: 'Accept-Encoding', 'Cache-Control': 'no-cache',
+      'Content-Security-Policy': csp.replace("script-src 'self'", `script-src 'self' 'sha256-${hash}'`),
+    };
+    const tags = String(req.headers['if-none-match'] || '').split(',').map((t) => t.trim().replace(/^W\//, ''));
+    if (tags.includes(etag)) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    let data = Buffer.from(html);
+    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+      data = gzipSync(data, { level: 6 });
+      headers['Content-Encoding'] = 'gzip';
+    }
+    headers['Content-Length'] = data.length;
+    res.writeHead(200, headers);
+    return res.end(req.method === 'HEAD' ? undefined : data);
+  }
   async function serveStatic(req, res, path) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: '不支持的请求方法' });
     let rel;
@@ -1580,11 +1619,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
     } catch {
       return sendJson(res, 404, { error: '未找到' });
     }
-    const etag = `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
-    // Vendored libraries live under a versioned path and never change in place.
+    if (rel === 'index.html') return serveIndex(req, res);
+    const etag = `"${versionOf(st)}"`;
+    // Vendored libraries live under a versioned path and never change in place; the page asks
+    // for its own scripts and styles as `?v=<version>` (serveIndex), which never change either.
+    const versioned = new URL(req.url, 'http://local').searchParams.get('v') === versionOf(st);
     const headers = {
       'Content-Type': type, ETag: etag, Vary: 'Accept-Encoding',
-      'Cache-Control': rel.startsWith('vendor/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'Cache-Control': rel.startsWith('vendor/') || versioned ? 'public, max-age=31536000, immutable' : 'no-cache',
     };
     // pdf.js decodes some image formats with WebAssembly inside its worker; the page itself keeps the strict CSP.
     if (rel.startsWith('vendor/pdfjs/') && (ext === '.mjs' || ext === '.js')) {

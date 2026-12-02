@@ -159,3 +159,25 @@ test('chats can be pinned and reordered, without counting as activity', async ()
   assert.deepEqual(await pinned(), [ids[0], ids[1]]);
   assert.ok((await get('/api/conversations?project=none&pinned=0')).json.conversations.some((c) => c.id === ids[2]));
 });
+
+test('the page addresses its scripts and styles by version, cached for good', async () => {
+  const { createHash } = await import('node:crypto');
+  const page = await request(ctx.port, 'GET', '/');
+  assert.equal(page.status, 200);
+  assert.equal(page.headers['cache-control'], 'no-cache');
+  const map = page.text.match(/<script type="importmap">(.*?)<\/script>/)[1];
+  const hash = createHash('sha256').update(map).digest('base64');
+  assert.ok(page.headers['content-security-policy'].includes(`'sha256-${hash}'`), 'the CSP allows exactly this import map');
+  const { imports } = JSON.parse(map);
+  assert.match(imports['/sidebar.js'], /^\/sidebar\.js\?v=[\w-]+$/);
+  assert.ok(page.text.indexOf('importmap') < page.text.indexOf('modulepreload'), 'the map comes before any module');
+  assert.ok(page.text.includes(`src="${imports['/app.js']}"`) && /href="\/style\.css\?v=/.test(page.text));
+
+  const asset = await request(ctx.port, 'GET', imports['/sidebar.js']);
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers['cache-control'], /immutable/);
+  // An outdated version (or none) is not cached for good.
+  assert.equal((await request(ctx.port, 'GET', '/sidebar.js?v=old')).headers['cache-control'], 'no-cache');
+  assert.equal((await request(ctx.port, 'GET', '/sidebar.js')).headers['cache-control'], 'no-cache');
+  assert.equal((await request(ctx.port, 'GET', '/', { headers: { 'If-None-Match': page.headers.etag } })).status, 304);
+});

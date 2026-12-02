@@ -869,11 +869,22 @@ function applyEvent(ev) {
 
 /* ================= rendering ================= */
 
+// A streaming reply is redrawn at most this often: text arrives in many small pieces, and a
+// long reply (dozens of steps) takes several milliseconds to build, too much for every frame.
+const STREAM_RENDER_MS = 120;
 let rafPending = null;
+let renderTimer = null;
+let lastStreamRender = 0;
 function scheduleMessageRender(msg) {
-  if (rafPending) return;
+  if (rafPending || renderTimer) return;
+  const wait = STREAM_RENDER_MS - (performance.now() - lastStreamRender);
+  if (wait > 0) {
+    renderTimer = setTimeout(() => { renderTimer = null; scheduleMessageRender(byId().get(msg.id) || msg); }, wait);
+    return;
+  }
   rafPending = requestAnimationFrame(() => {
     rafPending = null;
+    lastStreamRender = performance.now();
     const node = ui.messages.querySelector(`[data-id="${msg.id}"]`);
     if (node) fillMessage(node, msg);
     else renderMessages();
@@ -1403,6 +1414,29 @@ function sendCommand(text) {
   send();
 }
 
+// The streaming reply's text parts as built last time: only the part still growing is rebuilt.
+const liveText = { msgId: null, media: null, parts: [] };
+
+/** One text part of a reply as Markdown (reused while a reply streams and the text is the same). */
+function textNode(msg, i, text, mdOpts, live) {
+  const build = () => {
+    const div = el('div', 'md');
+    div.append(renderMarkdown(text, document, mdOpts));
+    linkPaths(div);
+    return div;
+  };
+  if (!live) {
+    if (liveText.msgId === msg.id) liveText.msgId = null;
+    return build();
+  }
+  if (liveText.msgId !== msg.id || liveText.media !== msg.media) Object.assign(liveText, { msgId: msg.id, media: msg.media, parts: [] });
+  const hit = liveText.parts[i];
+  if (hit?.text === text) return hit.node;
+  const node = build();
+  liveText.parts[i] = { text, node };
+  return node;
+}
+
 function fillAssistant(node, msg) {
   const body = el('div', 'msg-body');
   const mdOpts = replyMarkdownOptions(msg);
@@ -1423,10 +1457,7 @@ function fillAssistant(node, msg) {
     if (part.type === 'tool') { tools.push(part); return; }
     flushTools(live && i === msg.parts.length);
     if (part.type === 'text') {
-      const div = el('div', 'md');
-      div.append(renderMarkdown(part.text, document, mdOpts));
-      linkPaths(div);
-      body.append(div);
+      body.append(textNode(msg, i, part.text, mdOpts, live));
     } else if (part.type === 'approval') {
       body.append(renderApproval(part, msg));
     } else if (part.type === 'notice') {

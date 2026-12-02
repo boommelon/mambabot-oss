@@ -7,6 +7,8 @@
 - Browser hand-off: at 1:1 size a drag used to move the view, so slider and drag-to-verify captchas could not be solved on a phone. While you are in control a drag now reaches the page; 移动画面 switches back to moving the view. Frames are sharper while you are in control.
 - Sending no longer jumps to the bottom when you are reading further up; the jump button shows where the reply is.
 - 用量与设置 shows limit resets (Claude Code's `/limit-reset`: resets left, use-by date, usable now) when the CLI reports them, and says so when it does not.
+- Smoother replies: a streaming reply is redrawn at most about 8 times a second instead of every frame, and only the text part still growing is rebuilt (a long reply with dozens of steps took 7-10 ms per redraw).
+- The page asks for its scripts and styles as `/<file>?v=<version>` through an import map (its hash in the CSP), cached for good: opening the page again costs one request instead of one revalidation per module.
 - Faster and lighter: the usage probe skips the CLI's scan of a week of local transcripts (`skip_behaviors`), large JSON answers are gzipped, the page preloads all its modules in parallel (`modulepreload`) instead of one import level at a time, and project counts are computed in one pass.
 - Code: the sidebar (projects, chat list, search, project menu) moved out of `app.js` into `public/sidebar.js`; drag-to-sort is a small reusable `public/sortable.js`; the `el` / `iconButton` helpers copied into nine modules now live in `public/dom.js`.
 
