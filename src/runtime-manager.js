@@ -9,11 +9,14 @@ import { REMOTE_FEATURES, RemoteHosts, RemoteServices, TOOL_NAME, shortVersion }
 import { AccountService } from './account.js';
 import { sharesProjects } from './claude-accounts.js';
 import { pathTo } from './store.js';
+import { ACP_ADAPTERS, ACP_FEATURES, acpAdapter } from './acp-adapters.js';
+import { AcpService } from './acp-service.js';
 
 const RECHECK_FAILED_MS = 10 * 60 * 1000;
 const RECHECK_ACCOUNT_MS = 30 * 1000;
 
 export const FEATURES = {
+  ...ACP_FEATURES,
   claude: { compact: true, btw: true, context: true, commands: true },
   codex: { compact: true, btw: true, context: true, commands: false },
   gemini: { compact: true, btw: true, context: true, commands: false },
@@ -24,6 +27,9 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   const geminiServices = new Map(geminiAccounts.map((a) => [a.id, new GeminiService(cfg, { dir: a.dir, accountId: a.id })]));
   const gemini = geminiAccounts.length ? geminiServices.get(geminiAccounts[0].id) : new GeminiService(cfg);
   const codex = new CodexService(cfg);
+  const external = new Map(ACP_ADAPTERS.filter((d) => cfg.acpProviders?.includes(d.id))
+    .map(({ id }) => [id, new AcpService(cfg, id)]));
+  catalog.external = external;
   if (cfg.geminiBin) {
     if (geminiAccounts.length) await Promise.all(geminiAccounts.map((a) => geminiServices.get(a.id).load()));
     else await gemini.load();
@@ -41,15 +47,16 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
 
   const provider = () => {
     const p = getPrefs().provider;
+    if (external.has(p)) return p;
     return cfg.codexBin && p === 'codex' ? 'codex' : cfg.geminiBin && p === 'gemini' ? 'gemini' : 'claude';
   };
   const providerService = (id = provider()) => {
     const s = String(id || '');
     if (s === 'gemini' || s.startsWith('gemini:')) return geminiService(s.startsWith('gemini:') ? s.slice(7) : null);
     if (s === 'codex') return codex;
-    return undefined;
+    return external.get(s);
   };
-  const providerName = (id = provider()) => ({ claude: 'Claude', gemini: geminiBrand, codex: 'Codex' })[id];
+  const providerName = (id = provider()) => id === 'gemini' ? geminiBrand : TOOL_NAME[id];
 
   catalog.provider = provider;
   catalog.gemini = gemini;
@@ -63,7 +70,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   if (cfg.remoteProbe !== false) remoteSvcs.refreshStale();
   if (provider() !== 'claude') await providerService().refresh().catch((err) => log.warn(`${provider()} 初始化失败`, err.message));
 
-  const configured = PROVIDERS.filter((p) => p === 'claude' || (p === 'codex' && cfg.codexBin) || (p === 'gemini' && cfg.geminiBin));
+  const configured = PROVIDERS.filter((p) => p === 'claude' || (p === 'codex' && cfg.codexBin) || (p === 'gemini' && cfg.geminiBin) || external.has(p));
   const listsReady = Promise.allSettled([
     ...(catalog.probing ? [catalog.probing] : []),
     ...configured.filter((p) => p !== 'claude' && p !== provider())
@@ -196,6 +203,10 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     if (st.provider) {
       const rt = resolveRuntime(runtimeId(st.provider, st.account, st.machine));
       if (rt) return rt;
+      // Keep the binding even when an optional provider was disabled after a restart.
+      if (acpAdapter(st.provider) || !PROVIDERS.includes(st.provider)) {
+        return { provider: st.provider, account: st.account ?? null, ...machineField(st) };
+      }
       if ((st.provider === 'claude' || st.provider === 'gemini') && !st.machine) {
         const fb = resolveRuntime(st.provider);
         if (fb) return fb;
@@ -257,6 +268,9 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
         list.push(entry('gemini', null, `${geminiBrand} · Google AI`, [gemini.email, gemini.plan].filter(Boolean).join(' · '), geminiBrand));
       }
     }
+    for (const [id, service] of external) {
+      list.push(entry(id, null, service.adapter.name, service.version ? `ACP · v${service.version}` : 'ACP'));
+    }
     for (const e of remoteSvcs.entries()) {
       const svc = remoteSvcs.service(e.key);
       const a = svc?.availability || {};
@@ -282,6 +296,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     if (cfg.geminiBin && gemVer) out.push({ name: `${geminiBrand} CLI`, version: gemVer });
     const codexVer = codex?.version;
     if (cfg.codexBin && codexVer) out.push({ name: 'Codex CLI', version: codexVer });
+    for (const s of external.values()) if (s.version) out.push({ name: s.adapter.name, version: s.version });
     return out;
   }
 

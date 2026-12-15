@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { isSafeTaskTool } from './task-tool-policy.js';
+import { codexUsage, consumeCodexReset } from './codex-resets.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
@@ -86,8 +88,8 @@ export class CodexClient {
    * @param onBytes  (n) → called before each line, with its length; false leaves the line alone
    */
   constructor(cfg, { cwd = cfg.codexSpawn ? '' : cfg.claudeCwd, servers = [], permissionMode = 'manual', onNotification = () => {}, onRequest = null,
-    runId, start = null, child = null, onBytes = () => true } = {}) {
-    this.child = child || this.launch(cfg, { cwd, servers, permissionMode, runId, start });
+    runId, start = null, child = null, onBytes = () => true, extensionPlan = null } = {}) {
+    this.child = child || this.launch(cfg, { cwd, servers, permissionMode, runId, start, extensionPlan });
     this.onNotification = onNotification; this.onRequest = onRequest;
     this.pending = new Map(); this.serverRequests = new Set(); this.serial = 0; this.stderr = '';
     this.startId = null; // the request that started the running turn, until it is answered
@@ -103,12 +105,12 @@ export class CodexClient {
       onTooLong: () => { this.fail(new Error('Codex 协议消息过大')); this.close(); },
     });
   }
-  launch(cfg, { cwd, servers, permissionMode, runId, start }) {
+  launch(cfg, { cwd, servers, permissionMode, runId, start, extensionPlan }) {
     // Codex on another computer (remote-runtimes.js): its own config, login and MCP servers, plus
     // this server's (through the run's tunnel); `cwd` is a path there (empty: that computer's home).
     const mcp = cfg.codexSpawn && codexMcpConfig(servers, permissionMode, { merge: true });
     if (mcp) return cfg.codexSpawn(cfg.codexBin, [...mcp.args, 'app-server', '--stdio'], { remoteCwd: cwd, stdio: ['pipe', 'pipe', 'pipe'], runId, autoAck: false, setEnv: mcp.env });
-    const { env, args } = codexProcessConfig(cfg, servers, permissionMode);
+    const { env, args } = codexProcessConfig(cfg, servers, permissionMode, extensionPlan);
     return start ? start(cfg.codexBin, args, { cwd, env }) : spawn(cfg.codexBin, args, managedSpawnOptions({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
   }
   onLine(line) {
@@ -208,15 +210,6 @@ export class CodexClient {
   }
 }
 
-function rateUsage(response) {
-  const rate = response.rateLimits || Object.values(response.rateLimitsByLimitId || {})[0];
-  const limits = ['primary', 'secondary'].filter(k => rate?.[k]).map(k => ({
-    name: k === 'primary' ? 'Codex 主额度' : 'Codex 长周期额度', percent: rate[k].usedPercent,
-    resetsAt: rate[k].resetsAt ? new Date(rate[k].resetsAt * 1000).toISOString() : null,
-  }));
-  return { available: limits.length > 0, limits, extraUsage: { enabled: Boolean(rate?.credits?.hasCredits || rate?.credits?.unlimited), utilization: null } };
-}
-
 export class CodexService {
   /**
    * `cfg.codexSpawn` set: Codex on one of the owner's other computers (remote-runtimes.js). Its
@@ -244,16 +237,36 @@ export class CodexService {
     return this.setAvailability('error', this.remote ? `Codex 暂不可用：${error.message}` : 'Codex 连接未通过检查');
   }
   async read(client) {
-    const [account, models, usage] = await Promise.all([client.request('account/read'), client.request('model/list', { includeHidden: false }), client.request('account/rateLimits/read').catch(() => ({}))]);
+    const [account, models, usage] = await Promise.all([client.request('account/read'), client.request('model/list', { includeHidden: false }), client.request('account/rateLimits/read').catch(() => null)]);
     if (account.account?.type !== 'chatgpt') throw new Error('Codex 需要登录指定的 ChatGPT 订阅账号');
     if (!this.remote && this.cfg.codexEmail && account.account.email.toLowerCase() !== this.cfg.codexEmail.toLowerCase()) throw new Error('Codex 登录账号与配置的 ChatGPT 账号不一致');
     this.models = codexModels(models.data);
     if (!this.models.length) throw new Error('Codex 没有返回可用模型');
     this.defaultModel = models.data.find(m => m.isDefault)?.model || this.models[0].value;
     this.account = { email: account.account.email, plan: account.account.planType, provider: 'ChatGPT / Codex' };
-    this.usage = rateUsage(usage); this.fetchedAt = new Date().toISOString();
+    this.usage = codexUsage(usage, this.account.email); this.fetchedAt = new Date().toISOString();
     // `<originator>/<codex version> (os…)`: the originator is our clientInfo name, not "codex".
     this.version = client.info?.userAgent?.match(/^[^/\s]+\/(\d+\.\d+\.\d+[^\s]*)/)?.[1] || null;
+  }
+  async resetCredit(request) {
+    if (this.resetting) return 'busy';
+    this.resetting = true;
+    let client;
+    try {
+      client = new CodexClient(this.cfg);
+      await client.open();
+      const outcome = await consumeCodexReset(client, request, this.remote ? '' : this.cfg.codexEmail);
+      if (outcome === 'reset' || outcome === 'alreadyRedeemed') {
+        this.heldUntil = 0;
+        if (this.remote && this.availability.state === 'error') await this.setAvailability('unknown', '额度已重置，等待重新检查');
+      }
+      await this.probing?.catch(() => {});
+      this.fetchedAt = new Date(0).toISOString();
+      return outcome;
+    } finally {
+      this.resetting = false;
+      await client?.close().catch(() => {});
+    }
   }
   refresh() {
     if (this.probing) return this.probing;
@@ -345,8 +358,14 @@ export class CodexRunner {
   }
   async execute(run, input, opts) {
     const manager = this.manager;
-    const client = this.connect(run, { servers: opts.mcpServers || [], permissionMode: opts.permissionMode });
+    const registry = !run.remote && manager.extensions;
+    const targetProject = opts.project ? { ...opts.project, dir: run.cwd } : null;
+    const extensionPlan = registry ? await registry.codexPlan(targetProject, run.id) : null;
+    run.extensionProject = opts.project?.id || null;
+    if (run.stopRequested || run.terminated) return manager.finish(run, 0);
+    const client = this.connect(run, { servers: opts.mcpServers || [], permissionMode: opts.permissionMode, extensionPlan });
     await client.open();
+    if (registry) await registry.verify(client, run.cwd, extensionPlan);
     if (run.stopRequested || run.terminated) return manager.finish(run, 0);
     const user = run.conv.messages.find(m => m.id === run.msg.parentId);
     const plan = opts.thread || codexThreadPlan(run.conv, user?.parentId, run.remote?.host || null);
@@ -414,7 +433,7 @@ export class CodexRunner {
   /* Through a restart of this server (run-recovery.js). */
   snapshot(run) {
     const { effort, queued, usage, inTurn, turnEnd, compacting } = run;
-    return { client: run.client.state(), effort, queued, usage, inTurn, turnEnd, compacting,
+    return { client: run.client.state(), effort, queued, usage, inTurn, turnEnd, compacting, extensionProject: run.extensionProject,
       toolIndex: [...run.toolIndex], items: [...run.items], textByItem: [...run.textByItem], compactIndex: [...run.compactIndex],
       approvals: [...run.approvals].map(([id, { index, requestId, method, params }]) => ({ id, index, requestId, method, params })) };
   }
@@ -494,6 +513,14 @@ export class CodexRunner {
         }
         const part = run.msg.parts[index];
         part.state = completed ? (['failed', 'declined'].includes(item.status) ? 'error' : 'done') : 'running';
+        if (item.type === 'mcpToolCall' && /^[\w.-]{1,100}$/.test(item.server)) {
+          const result = !completed ? 'running' : item.status === 'declined' ? 'declined'
+            : item.error || item.result?.isError || item.status === 'failed' ? 'error'
+              : item.status === 'completed' ? 'done' : 'unknown';
+          part.extension = { name: item.server, projectId: run.extensionProject || null,
+            runtime: run.remote ? 'codex@' + run.remote.host : 'codex', result };
+          if (completed) this.manager.extensions?.recordCall(part.extension);
+        }
         part.detail = clip(safeJson(item.arguments || item.changes || item.action || {}));
         part.output = clip(item.aggregatedOutput || item.error?.message || (item.result?.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n'));
         if (Number.isInteger(item.exitCode)) part.exitCode = item.exitCode;
@@ -515,6 +542,8 @@ export class CodexRunner {
       return undefined;
     }
     if (run.stopRequested || run.terminated) return result(false);
+    if (mcpApproval && params.serverName === 'assistant-tasks' && typeof params._meta.tool_name === 'string'
+      && isSafeTaskTool(`mcp__assistant-tasks__${params._meta.tool_name}`)) return result(true);
     return new Promise(resolve => {
       const id = randomUUID();
       const item = run.items.get(params.itemId);

@@ -153,13 +153,7 @@ export const SNIPPET_TOOLS = [
 export const SNIPPET_TOOL_NAMES = new Set(SNIPPET_TOOLS.map((t) => t.name));
 
 /** Reading and saving a template run without an approval card; deleting one asks. */
-export const SAFE_SNIPPET_TOOLS = ['list_prompt_templates', 'save_prompt_template'];
-
-export function isSafeSnippetTool(toolName) {
-  const s = String(toolName || '').trim();
-  const m = s.match(/^mcp__assistant-tasks__([\w-]+)$/);
-  return SAFE_SNIPPET_TOOLS.includes(m ? m[1] : s);
-}
+export { SAFE_SNIPPET_TOOLS, isSafeSnippetTool } from './task-tool-policy.js';
 
 export async function snippetToolCall(store, name, args = {}) {
   switch (name) {

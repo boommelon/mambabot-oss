@@ -204,6 +204,7 @@ test('a reply from a different model than selected is flagged', async () => {
     const ck = await login(c2.port, c2.password);
     const conv = (await request(c2.port, 'POST', '/api/conversations', { body: {}, cookie: ck })).json.conversation;
     const res = await request(c2.port, 'POST', `/api/conversations/${conv.id}/messages`, { body: { text: 'hi', model: 'haiku' }, cookie: ck });
+    assert.equal(res.status, 201, res.text);
     const r = await readEvents(c2.port, `/api/conversations/${conv.id}/events?run=${res.json.run.id}&after=0`, ck);
     assert.ok(r.events.some((e) => e.type === 'part' && e.part.type === 'notice' && /claude-sonnet-5-5/.test(e.part.text)));
   } finally {

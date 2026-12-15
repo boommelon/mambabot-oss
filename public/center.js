@@ -110,7 +110,7 @@ function placeInset(child, on) {
   Object.assign(child.style, { top: `${r.top}px`, left: `${r.left}px`, width: `${r.width}px`, height: `${r.height}px` });
 }
 
-function go(m) {
+function go(m, options) {
   if (m.kind === 'panel') { setTab(m.id, { enterPanel: true }); return; }
   clearDetail();
   const child = m.kind === 'dialog' ? $(m.dialog) : null;
@@ -118,7 +118,7 @@ function go(m) {
   if (!child || !open) return;
   center.active = m.id;
   render();
-  openFrom(dlg, child, open, {
+  openFrom(dlg, child, () => open(options), {
     back: '工作台',
     place: placeInset,
     onBack: () => { center.active = null; render(); refreshCenter(); loadFacts(); },
@@ -196,7 +196,8 @@ async function loadFacts() {
   if (!canRead() || !modules().some((m) => m.id === 'tasks')) return;
   try {
     const d = await h.api('/api/tasks');
-    center.tasks = { list: d.tasks || [], timezone: d.timezone || '' };
+    const current = h.currentProject?.();
+    center.tasks = { list: (d.tasks || []).filter((t) => !current || t.projectId === current.id), timezone: d.timezone || '' };
     if (dlg.open) render();
   } catch { /* keeps last status */ }
 }
@@ -421,7 +422,9 @@ export function initCenter(hooks) {
     pushDetail, popDetail,
     openConversation: (cid) => { dlg.close(); h.openConversation?.(cid); },
     runTodoWithAi: (todo) => { dlg.close(); h.runTodoWithAi?.(todo); },
-    todoToTask: (todo) => { dlg.close(); h.todoToTask?.(todo); },
+    todoToTask: (todo) => go(MODULES.find((m) => m.id === 'tasks'), { todo, projectId: todo.projectId || null }),
+    projects: h.projects,
+    openScheduled: (t) => go(MODULES.find((m) => m.id === 'tasks'), { taskId: t.id, projectId: t.projectId }),
   };
   initDaily(ctx, $('uc-daily'));
   initTodos(ctx, $('uc-todos'));

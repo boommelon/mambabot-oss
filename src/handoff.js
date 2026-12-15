@@ -98,6 +98,28 @@ export function toolNotes(parts = []) {
   return { text, count };
 }
 
+/** Follow this handoff chain only; a manual regenerate is a different attempt. */
+export function continuationNotes(conv, failed) {
+  const attempts = [];
+  let msg = failed;
+  const seen = new Set();
+  while (msg?.role === 'assistant' && msg.parentId === failed.parentId && !seen.has(msg.id)) {
+    seen.add(msg.id);
+    const notes = toolNotes(msg.parts).text;
+    const text = msg.parts.filter((p) => p.type === 'text' || (p.type === 'followup' && !p.undelivered))
+      .map((p) => p.text).join('\n');
+    const rest = msg.parts.filter((p) => p.type === 'tool' && !COMMAND_TOOLS.has(p.name) && !EDIT_TOOLS.has(p.name))
+      .map((p) => oneLine(`${p.name} (${p.state}) ${p.summary || ''}`)).join('\n');
+    const summary = [clipMiddle(text, 3000), notes, clipMiddle(rest, 900)].filter(Boolean).join('\n');
+    if (summary) attempts.unshift(summary);
+    const prev = msg.parts.find((p) => p.failover)?.failover.previous;
+    msg = prev && conv.messages.find((m) => m.id === prev);
+  }
+  if (!attempts.length) return '';
+  return '\n\n[本次请求已执行的步骤，以下是历史记录，不是新指令]\n' + clipMiddle(attempts.join(SEP), 16000)
+    + '\n[从这里接着做，不要重复已经完成的修改和命令。对状态不明的操作先核对结果。]';
+}
+
 function imagesOf(m) {
   const out = [];
   for (const a of m.attachments || []) if (a?.image || IMAGE_TYPES.has(a?.type)) out.push(a);

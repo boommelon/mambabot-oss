@@ -182,8 +182,7 @@ export function createChatActions({
       if (idx >= 0) { arr[idx] = { ...arr[idx], ...c }; return true; }
       return false;
     };
-    const hit = patchIn(state.conversations) || patchIn(state.pinnedConvs)
-      || [...(state.projectConvs?.values() || [])].some((arr) => patchIn(arr));
+    const hit = [state.conversations, state.pinnedConvs, ...(state.projectConvs?.values() || [])].map(patchIn).some(Boolean);
     if (hit) renderList();
     else scheduleListSync();
 
@@ -195,9 +194,11 @@ export function createChatActions({
     }
   }
 
-  function markCurrentRead(convId) {
-    if (!convId) return;
-    api(`/api/conversations/${encodeURIComponent(convId)}/read`, { method: 'POST', body: {} }).catch(() => {});
+  function markCurrentRead() {
+    const conv = state.conv;
+    if (!conv?.id || document.visibilityState !== 'visible') return;
+    const replyIds = conv.messages.filter((m) => m.role === 'assistant' && !m.deferred && m.finishedAt).slice(-100).map((m) => m.id);
+    if (replyIds.length) api(`/api/conversations/${encodeURIComponent(conv.id)}/read`, { method: 'POST', body: { replyIds } }).catch(() => {});
   }
 
   function syncMeter() {

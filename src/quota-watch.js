@@ -35,7 +35,8 @@ export function usageSources(rt) {
       if (r.machine) return (await rt.remoteSvcs.service(r.id)?.get())?.usage;
       if (r.provider === 'gemini') return (await rt.geminiService(r.account).get()).usage;
       if (r.provider === 'codex') return (await rt.codex.get()).usage;
-      return (await rt.accountService(r.account).get()).usage;
+      if (r.provider === 'claude') return (await rt.accountService(r.account).get()).usage;
+      return null;
     },
   }));
 }

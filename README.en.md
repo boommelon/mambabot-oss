@@ -78,11 +78,11 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
     <td><sub><b>Shared memory</b>: preferences, project decisions and lessons as cards, shared by Claude, Codex and Gemini.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/desktop-tasks.png" alt="Scheduled tasks: a morning news digest at 8:00, a server check every 6 hours, a weekly report draft on Mondays"></td>
+    <td><img src="docs/screenshots/desktop-workspaces.png" alt="Scheduled tasks: global digest, industry research, weekly video sorting and a paused archive task"></td>
     <td><img src="docs/screenshots/desktop-center.png" alt="Workbench: to-dos, shared memory, scheduled tasks, device monitor"></td>
   </tr>
   <tr>
-    <td><sub><b>Scheduled tasks</b>: cron jobs for the AI, each with its own service and model.</sub></td>
+    <td><sub><b>Scheduled tasks</b>: choose a global or project workspace, service and model for each task.</sub></td>
     <td><sub><b>Workbench</b>: to-dos, memory, scheduled tasks and device monitor on one page; Settings is at the bottom of the sidebar.</sub></td>
   </tr>
 </table>
@@ -210,6 +210,14 @@ On a phone MambaBot is a single column: the chat fills the screen, the sidebar a
   <img src="docs/screenshots/mobile-login.png" alt="Login page: paste the login secret" width="24%">
 </p>
 <p align="center"><sub>Chat · approval card · sidebar · slash commands / workbench · settings · dark mode · login</sub></p>
+
+<details>
+<summary><b>Workspace schedules on a phone</b></summary>
+
+<img src="docs/screenshots/mobile-workspaces.png" alt="Filter schedules by workspace or global scope" width="300">
+
+Choose 全部任务 for all schedules or 仅全局 for tasks without a project. Open a task and select 编辑 → 任务归属 to change its project or create a workspace without leaving the editor.
+</details>
 
 <details>
 <summary><b>Getting the most out of it on a phone</b></summary>
@@ -359,6 +367,9 @@ After signing in, just say what you want. A few to start with:
 
 More:
 
+- **Workspace schedules**: open a project's sidebar menu and select 工作空间定时任务. You can also create a workspace in the task editor. Global tasks use the default directory. A project supplies its directory, instructions and memory. Moving a task starts a new conversation on its next run and preserves the old history. Move or remove linked tasks before deleting a project. Converting a to-do opens a draft for review.
+- **Scheduling API**: `GET /api/tasks` lists all tasks. Filter with `?projectId=global` or `?projectId=<id>`. The MCP tool `list_scheduled_tasks` includes `projects`, `currentProjectId` and `timezone`. Use a project ID or explicit `null` for global. Omitting `projectId` on create defaults to global; on update it preserves the existing scope.
+- **Extensions and services**: inspect local Codex MCP settings by workspace, preview compatible Claude tool configurations, or import plain-text skills in Settings. Remote activity is historical, not a live availability check. Qwen Code, Kimi, CodeBuddy and Qoder are opt-in experiments; see [ACP adapters and compatibility](docs/acp-adapters.md).
 - **Use your ChatGPT / Codex subscription**: sign in on the server with `CODEX_HOME=~/.config/mambabot-codex codex login`, set `AW_CODEX_BIN` in `site.env` (not needed when `codex` is on PATH), restart, and pick "Codex · ChatGPT" in the model menu. From then on MambaBot keeps Codex up to date.
 - **Use Antigravity / Gemini**: sign in and fill `~/.config/assistant-web/gemini.env` as in [docs/gemini.md](docs/gemini.md), restart, and pick "Antigravity · Google AI".
 - **Several Claude accounts**: see "Several Claude accounts" under [Configuration](#configuration).

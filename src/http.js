@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { freemem, totalmem } from 'node:os';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { promisify } from 'node:util';
@@ -117,7 +118,7 @@ export async function hostMemory() {
     const kb = (k) => Number((text.match(new RegExp(`^${k}:\\s+(\\d+)`, 'm')) || [])[1] || 0);
     return { memTotalMb: Math.round(kb('MemTotal') / 1024), memAvailableMb: Math.round(kb('MemAvailable') / 1024) };
   } catch {
-    return { memTotalMb: null, memAvailableMb: null };
+    return { memTotalMb: Math.round(totalmem() / 1048576), memAvailableMb: Math.round(freemem() / 1048576) };
   }
 }
 

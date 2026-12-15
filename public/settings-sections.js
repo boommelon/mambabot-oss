@@ -88,7 +88,7 @@ export function providersSection(section, h, nav = null) {
             const meta = el('div', 'set-radio-meta');
             const st = el('span', 'sheet-muted', p.availability.message);
             st.setAttribute('role', 'status');
-            const label = p.id === 'codex' ? 'Codex' : 'Antigravity';
+            const label = p.name;
             const check = linkBtn(`检查 ${label} 连接`, 'link-btn', async () => {
               check.disabled = true;
               check.textContent = '检查中…';

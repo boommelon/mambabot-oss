@@ -225,6 +225,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         update({ sessionUpdate: 'tool_call', toolCallId: 'tc-1', kind: 'execute', title: 'List workspace', rawInput: { command: 'ls -la' }, status: 'in_progress' });
         update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', kind: 'execute', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'total 42' } }] });
         answer(m.id, 'TOOL_OK');
+      } else if (text === 'mcp form safe') {
+        permission = m.id;
+        emit({ id: 'permission-2', method: 'session/request_permission', params: {
+          toolCall: { kind: 'other', title: 'assistant-tasks · get_failover_chain' },
+          options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
+        } });
       } else if (text === 'ask permission') {
         permission = m.id;
         emit({

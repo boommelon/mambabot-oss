@@ -2,6 +2,8 @@ import { LoginLimiter, readAuthRecord, verifyPassword } from './auth.js';
 import { PERMISSION_MODES } from './runner.js';
 import { catalogKey, idOfRuntime, runtimeId } from './runtimes.js';
 import { TOOL_NAME } from './remote-runtimes.js';
+import { acpAdapter } from './acp-adapters.js';
+import { acpDiagnosticsFor } from './acp-diagnostics.js';
 import { PRESET_META } from './ui-config.js';
 import { COOKIE, HttpError, clientKey, readBody, sendJson } from './http.js';
 
@@ -251,6 +253,10 @@ export function createAccountRoutes({
           active: local('codex'), availability: codex.availability, webUrl: 'https://chatgpt.com/', webLabel: '打开 ChatGPT',
           cli: clis?.forProvider('codex') || null,
         }] : []),
+        ...configured.filter(acpAdapter).map((id) => ({
+          id, name: providerName(id), active: local(id), availability: providerService(id).availability,
+          email: 'ACP · 使用服务器上的官方 CLI', webUrl: acpAdapter(id).docs, webLabel: '官方文档',
+        })),
         ...runtimeList().filter((r) => r.machine).map((r) => ({
           id: r.id, name: r.name, email: r.detail, active: r.id === remote, machine: r.machine,
           remote: { available: r.available, message: r.message }, cli: clis?.forProvider(r.id) || null,
@@ -266,8 +272,23 @@ export function createAccountRoutes({
       if (!cfg.geminiBin) throw new HttpError(400, '尚未配置 Gemini');
       return sendJson(res, 200, { availability: await geminiService(null).check({ force }) });
     }
+    if (acpAdapter(id) && configured.includes(id)) {
+      return sendJson(res, 200, { availability: await providerService(id).check() });
+    }
+    if (id !== 'codex') throw new HttpError(404, '没有配置这个 AI 服务');
     if (!cfg.codexBin) throw new HttpError(400, '尚未配置 Codex');
     return sendJson(res, 200, { availability: await codex.check({ force }) });
+  }
+
+  async function acpDiagnostics(req, res) {
+    const slot = acpDiagnosticsFor(cfg);
+    if (req.method === 'POST') {
+      const body = await readBody(req);
+      if (body?.action === 'start') slot.start();
+      else if (body?.action === 'cancel') slot.cancel();
+      else throw new HttpError(400, '请选择开始诊断或取消');
+    }
+    return sendJson(res, 200, slot.view());
   }
 
   function geminiAccountsApi(res) {
@@ -312,10 +333,26 @@ export function createAccountRoutes({
         return sendJson(res, 200, { ...(await svc.get({ force })), provider: 'gemini', geminiAccount: rt.account, runtime: runtimeId('gemini', rt.account) });
       }
       if (rt.provider === 'codex') return sendJson(res, 200, { ...(await codex.get({ force })), provider: 'codex', runtime: 'codex' });
+      if (acpAdapter(rt.provider)) return sendJson(res, 200, { ...(await providerService(rt.provider).get({ force })), provider: rt.provider, runtime: rt.provider });
       const { account: acct, version, usage, fetchedAt } = await accountService(rt.account).get({ force });
       return sendJson(res, 200, { account: acct, version, usage, fetchedAt, provider: 'claude', claudeAccount: rt.account, runtime: runtimeId('claude', rt.account) });
     } catch (err) {
       throw new HttpError(502, `读取账号信息失败：${err.message}`);
+    }
+  }
+
+  async function resetCredit(req, res) {
+    const body = await readBody(req);
+    const rt = typeof body?.runtime === 'string' && resolveRuntime(body.runtime);
+    if (body?.confirm !== true || rt?.provider !== 'codex' || idOfRuntime(rt) !== body.runtime
+      || typeof body.email !== 'string' || !/^[a-f0-9]{64}$/.test(body.ref || '')) throw new HttpError(400, '请重新确认目标账号和重置卡');
+    const svc = rt.machine ? remoteSvcs.service(catalogKey(rt)) : codex;
+    if (!svc?.resetCredit) throw new HttpError(409, '该运行环境不支持重置卡');
+    try {
+      const outcome = await svc.resetCredit(body);
+      return sendJson(res, 200, { outcome, runtime: body.runtime });
+    } catch {
+      throw new HttpError(502, '无法核对重置状态，请刷新该账号额度后再确认');
     }
   }
 
@@ -330,5 +367,5 @@ export function createAccountRoutes({
     return sendJson(res, 200, { commands: account.commands() });
   }
 
-  return { login, logout, updatePrefs, uiApi, providersApi, checkProvider, claudeAccountsApi, geminiAccountsApi, accountApi, commandsApi };
+  return { login, logout, updatePrefs, uiApi, providersApi, checkProvider, acpDiagnostics, claudeAccountsApi, geminiAccountsApi, accountApi, resetCredit, commandsApi };
 }

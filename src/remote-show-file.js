@@ -51,7 +51,7 @@ export async function fetchRemoteFile(hosts, remote, raw, dir) {
   await mkdir(box, { recursive: true, mode: 0o700 });
   const cleanup = () => rm(box, { recursive: true, force: true });
   const local = join(box, entry.name);
-  const res = await hosts.sftp(remote.host, [`get ${quote(p)} ${quote(local)}`], copyTimeout(entry.size), entry.size);
+  const res = await hosts.sftp(remote.host, [`get ${quote(p)} ${quote(local)}`], copyTimeout(entry.size), entry.size, 'get');
   const size = res.code === 0 ? (await stat(local).catch(() => null))?.size : null;
   if (!size) {
     await cleanup();

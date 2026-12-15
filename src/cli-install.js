@@ -7,6 +7,7 @@ import {
 import { REMOTE_TOOLS, TOOL_NAME } from './remote-runtimes.js';
 
 const REMOTE_CLI = { gemini: 'agy' };
+const installKey = (tool, host) => host ? REMOTE_CLI[tool] || tool : tool;
 
 // One-tap install of a supported AI CLI that is not there yet, here and on the owner's other
 // computers. Claude Code and Codex here install like an update (MambaBot's own copy from the
@@ -46,9 +47,8 @@ export class CliInstaller {
       const st = this.rt.remoteHosts.status.get(h.host);
       if (!st?.online) continue;
       for (const tool of REMOTE_TOOLS) {
-        // Over there npm installs the CLI; Antigravity (remote runtime `gemini` runs `agy`) has no
-        // npm package, its vendor's script installs it on that computer, so it is not offered here.
-        if (!CLI_TOOLS[REMOTE_CLI[tool] || tool]?.npm) continue;
+        const spec = CLI_TOOLS[installKey(tool, h.host)];
+        if (!spec?.login || !(spec.npm || spec.installer)) continue;
         const id = `${tool}@${h.host}`;
         if (!st.tools?.[tool] || this.jobs.has(id)) items.push(this.item(tool, h.host, h.name));
       }
@@ -59,10 +59,12 @@ export class CliInstaller {
   item(tool, host = null, hostName = null) {
     const id = host ? `${tool}@${host}` : tool;
     const job = this.jobs.get(id) || {};
+    const spec = CLI_TOOLS[installKey(tool, host)];
     return {
       id, tool, host, hostName: hostName || (host ? this.rt.remoteSvcs?.nameOf?.(host) || host : null),
       name: host ? `${TOOL_NAME[tool] || CLI_TOOLS[tool].name}` : CLI_TOOLS[tool].name,
-      how: host ? 'npm' : CLI_TOOLS[tool].installer ? '官方安装脚本' : '官方安装包',
+      how: spec.installer ? '官方安装脚本' : host ? 'npm' : '官方安装包',
+      version: job.version || null,
       state: job.state || 'missing', message: job.message || '', login: job.state === 'installed' ? job.login : null,
     };
   }
@@ -73,16 +75,17 @@ export class CliInstaller {
     const at = s.indexOf('@');
     const tool = at < 0 ? s : s.slice(0, at);
     const host = at < 0 ? null : s.slice(at + 1);
-    if (!CLI_TOOLS[tool] || !BIN_FIELD[tool] || (host && !REMOTE_TOOLS.includes(tool))) throw Object.assign(new Error('不支持安装这个 CLI'), { status: 400 });
+    const key = installKey(tool, host);
+    if (!Object.hasOwn(BIN_FIELD, key) || (at >= 0 && (!host || !REMOTE_TOOLS.includes(tool)))) throw Object.assign(new Error('不支持安装这个 CLI'), { status: 400 });
     if (host && !this.rt.remoteHosts?.get(host)) throw Object.assign(new Error('这台电脑没有接入'), { status: 404 });
     if (this.jobs.get(s)?.state === 'installing') return this.item(tool, host);
-    this.jobs.set(s, { state: 'installing', message: host ? '正在用 npm 安装…' : '正在下载…' });
+    this.jobs.set(s, { state: 'installing', message: host && CLI_TOOLS[key].npm ? '正在用 npm 安装…' : '正在下载…' });
     (host ? this.installRemote(tool, host) : this.installLocal(tool)).then((login) => {
-      this.jobs.set(s, { state: 'installed', message: '已安装', login });
-      this.log.info?.(`${CLI_TOOLS[tool].name} 已安装${host ? `（${host}）` : ''}`);
+      this.jobs.set(s, { state: 'installed', message: '已安装', login, version: this.jobs.get(s)?.version });
+      this.log.info?.(`${CLI_TOOLS[key].name} 已安装${host ? `（${host}）` : ''}`);
     }, (err) => {
       this.jobs.set(s, { state: 'error', message: err.message });
-      this.log.warn?.(`${CLI_TOOLS[tool].name} 安装失败${host ? `（${host}）` : ''}：${err.message}`);
+      this.log.warn?.(`${CLI_TOOLS[key].name} 安装失败${host ? `（${host}）` : ''}：${err.message}`);
     });
     return this.item(tool, host);
   }
@@ -132,16 +135,19 @@ export class CliInstaller {
 
   async installRemote(tool, host) {
     const hosts = this.rt.remoteHosts;
+    const spec = CLI_TOOLS[installKey(tool, host)];
     if (this.impl) await this.impl(tool, { host });
     else {
-      const res = await hosts.installTool(host, tool, { pkg: CLI_TOOLS[tool].npm, registries: npmRegistries(this.cfg.npmMirrors || []) });
-      if (!res.ok) throw new Error(res.error === 'no_npm' ? '那台电脑上找不到 npm' : `npm 安装失败：${lastLine(res.error || res.out)}`);
+      const res = await hosts.installTool(host, spec.bin, { pkg: spec.npm, installer: spec.installer, registries: npmRegistries(this.cfg.npmMirrors || []) });
+      if (!res.ok) throw new Error(res.error === 'no_npm' ? '那台电脑上找不到 npm' : `安装失败：${lastLine(res.error || res.out)}`);
+      if (spec.installer && !res.after) throw new Error('官方安装脚本结束，但版本检查失败');
+      this.jobs.get(`${tool}@${host}`).version = res.after;
     }
     this.setMessage(`${tool}@${host}`, '正在接入…');
     await hosts.probe(host, { force: true });
-    if (!hosts.get(host)?.tools?.includes(tool)) throw new Error(`装完后在那台电脑上没找到 ${CLI_TOOLS[tool].bin}`);
+    if (!hosts.get(host)?.tools?.includes(tool) || !hosts.status.get(host)?.online) throw new Error(`装完后在那台电脑上没找到 ${spec.bin}`);
     await this.rt.remoteSvcs?.refresh(`${tool}@${host}`, { force: true, manual: true }).catch(() => {});
-    return this.loginStep(tool, host);
+    return this.loginStep(installKey(tool, host), host);
   }
 
   /** What the owner runs once to sign in, and where. */
@@ -152,7 +158,8 @@ export class CliInstaller {
       return {
         where: `在「${this.rt.remoteSvcs?.nameOf?.(host) || host}」上打开终端运行`,
         command: `${CLI_TOOLS[tool].bin} ${args}`,
-        hint: tool === 'codex' ? '会显示一个网址和验证码，在手机或电脑上打开网址、输入验证码即可。' : '按提示在浏览器里登录，再把授权码粘回终端。',
+        hint: tool === 'agy' ? '请在那台电脑上按官方提示登录 Google 账号，完成后回到这里检查连接。'
+          : tool === 'codex' ? '会显示一个网址和验证码，在手机或电脑上打开网址、输入验证码即可。' : '按提示在浏览器里登录，再把授权码粘回终端。',
       };
     }
     const bin = quote(cfg[BIN_FIELD[tool]]);

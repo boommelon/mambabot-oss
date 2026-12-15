@@ -256,7 +256,12 @@ export class DurableChild extends EventEmitter {
     this.close();
     // The host closes first once it has let the run go; do not wait for it for long.
     if (conn) setTimeout(() => conn.destroy(), 1000).unref?.();
-    if (stderr && !this.reported) this.stderr.write(stderr);
+    if (stderr && !this.reported) {
+      // A host failure is a control frame, not CLI stderr. ACP consumers
+      // only need the fixed status marker, never the raw error or path.
+      this.transportFailure = /^MAMBABOT_(?:GONE|LOST|SPAWN|NO_BIN|NO_CWD|HOST)\b/.exec(stderr)?.[0] || '';
+      this.stderr.write(stderr);
+    }
     this.report(code, signal);
   }
 

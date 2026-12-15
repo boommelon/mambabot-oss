@@ -5,6 +5,8 @@ import { access, chmod, copyFile, mkdir, readFile, readdir, readlink, realpath, 
 import { homedir } from 'node:os';
 import { basename, delimiter, isAbsolute, join, relative, sep } from 'node:path';
 import { sanitizeChildEnv } from './proc.js';
+// Discoverable by contributors, separate from auto-managed CLI_TOOLS.
+export { ACP_ADAPTERS as EXTERNAL_CLI_TOOLS } from './acp-adapters.js';
 
 // The AI CLIs MambaBot drives (Claude Code, Codex, Antigravity, Gemini CLI) decide which models
 // can be used: a model the provider ships today only shows up in an up-to-date CLI's model list.

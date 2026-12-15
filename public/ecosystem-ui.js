@@ -3,12 +3,11 @@
 // - Self-healing Doctor diagnostics panel
 // - 7d / 30d Local Usage & Cost Attribution analytics panel
 import { el } from './dom.js';
-import { segControl } from './settings-sections.js';
+import { diagnosticSample } from './acp-diagnostics.js';
 
 const fmtTokens = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n || 0));
 const fmtUsd = (c) => (!c ? '$0' : c < 0.01 ? `$${c.toFixed(4)}` : `$${c.toFixed(2)}`);
 
-const ENGINE_LABEL = { builtin: '内置', claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', gemini: 'Antigravity' };
 const STATUS_META = {
   ok: { cls: 'ok', text: '正常' },
   warn: { cls: 'warn', text: '注意' },
@@ -18,88 +17,7 @@ const STATUS_META = {
 
 /* ---------------- 1. Extensions, MCP, Skills & Rules (Settings › AI › L3) ---------------- */
 
-export function extensionsSection(section, h) {
-  const sec = section('扩展、MCP 与技能');
-  const box = el('div', 'eco-box');
-  box.append(el('p', 'sheet-muted', '正在扫描本机 MCP、技能与全局规则…'));
-  sec.append(box);
-
-  let alive = true;
-  let activeTab = 'mcp';
-  let cached = null;
-
-  const render = () => {
-    if (!cached) return;
-    box.replaceChildren();
-    const mcp = cached.mcpServers || [];
-    const skills = cached.skills || [];
-    const rules = cached.rules || [];
-
-    const tabs = [
-      ['mcp', `MCP (${mcp.length})`],
-      ['skills', `技能 (${skills.length})`],
-      ['rules', `规则 (${rules.length})`],
-    ];
-    box.append(segControl(tabs, activeTab, '扩展分类', (val) => {
-      activeTab = val;
-      render();
-    }));
-
-    const items = activeTab === 'mcp' ? mcp : activeTab === 'skills' ? skills : rules;
-    const allowToggle = activeTab !== 'rules';
-
-    if (!items.length) {
-      box.append(el('p', 'sheet-muted', '当前分类暂未发现可用条目。'));
-      return;
-    }
-    const ul = el('div', 'eco-list');
-    for (const item of items) {
-      const row = el('div', 'eco-row');
-      const info = el('div', 'eco-info');
-      const top = el('div', 'eco-top');
-      top.append(el('strong', 'eco-name', item.name || item.label));
-      top.append(el('span', 'eco-tag', ENGINE_LABEL[item.engine] || item.engine));
-      if (item.transport) top.append(el('span', 'eco-tag muted', item.transport));
-      if (item.lines) top.append(el('span', 'eco-tag muted', `${item.lines} 行`));
-      info.append(top);
-      const desc = item.description || item.command || item.path || '';
-      if (desc) info.append(el('p', 'eco-desc', desc));
-      row.append(info);
-      if (allowToggle && !item.builtin) {
-        const btn = el('button', `btn btn-sm ${item.enabled ? 'btn-ghost' : 'btn-primary'}`, item.enabled ? '已启用' : '已停用');
-        btn.type = 'button';
-        btn.addEventListener('click', async () => {
-          btn.disabled = true;
-          try {
-            const r = await h.api('/api/extensions/toggle', { method: 'PUT', body: { id: item.id, enabled: !item.enabled } });
-            item.enabled = r.enabled;
-            render();
-          } catch (err) {
-            btn.disabled = false;
-            if (err.status !== 401) h.toast?.(err.message);
-          }
-        });
-        row.append(btn);
-      }
-      ul.append(row);
-    }
-    box.append(ul);
-  };
-
-  (async () => {
-    try {
-      cached = await h.api('/api/extensions');
-      if (!alive) return;
-      render();
-    } catch (err) {
-      if (!alive || err.status === 401) return;
-      box.replaceChildren(el('p', 'sheet-error', `扫描失败：${err.message}`));
-    }
-  })();
-
-  sec._cleanup = () => { alive = false; };
-  return sec;
-}
+export { extensionsSection } from './extensions-ui.js';
 
 /* ---------------- 2. Self-healing Doctor (Settings › About › L3) ---------------- */
 
@@ -107,6 +25,7 @@ export function doctorSection(section, h) {
   const refBtn = el('button', 'link-btn', '重新体检');
   refBtn.type = 'button';
   const sec = section('环境健康体检 (Doctor)', refBtn);
+  sec.append(diagnosticSample(h));
   const box = el('div', 'eco-box');
   box.append(el('p', 'sheet-muted', '正在检查服务器环境、AI 引擎、密钥安全与通道状态…'));
   sec.append(box);

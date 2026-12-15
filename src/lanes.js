@@ -14,34 +14,41 @@ const SLOWEST = 8 * 1024; // bytes a second; a copy slower than this has failed
 export const copyTimeout = (bytes) => Math.max(60 * 1000, Math.ceil(bytes / SLOWEST) * 1000);
 
 export class Lanes {
-  constructor() {
+  constructor(now = Date.now) {
+    this.now = now;
     this.hosts = new Map();
   }
 
   of(host) {
-    if (!this.hosts.has(host)) this.hosts.set(host, { speed: 0, copies: new Set(), chats: 0 });
+    // One chat gate for both directions, independent bandwidth estimates.
+    if (!this.hosts.has(host)) this.hosts.set(host, {
+      rates: { get: 0, put: 0 }, copies: new Set(), chats: 0,
+      get speed() { return this.rates.get; },
+      set speed(value) { this.rates.get = value; },
+    });
     return this.hosts.get(host);
   }
 
   /** sftp options for a copy to or from `host`. */
-  options(host) {
-    const { speed } = this.of(host);
+  options(host, direction = 'get') {
+    const speed = this.of(host).rates[direction];
     const n = speed ? Math.min(MOST, Math.max(1, Math.round(speed / BLOCK))) : FIRST;
     return ['-R', String(n), '-B', String(BLOCK)];
   }
 
   /** `child` is copying `bytes` to or from `host`. */
-  copy(host, child, bytes) {
+  copy(host, child, bytes, direction = 'get') {
     const lane = this.of(host);
-    const copy = { child, paused: false };
-    const started = Date.now();
+    if (!Object.hasOwn(lane.rates, direction)) throw new TypeError('Expected get or put');
+    const copy = { child, paused: false, direction };
+    const started = this.now();
     lane.copies.add(copy);
     if (lane.chats) this.pause(copy);
     child.once('close', (code) => {
       lane.copies.delete(copy);
-      const ms = Date.now() - started;
+      const ms = this.now() - started;
       // Held to what was under way per round trip, the speed found grows copy by copy to the real one.
-      if (code === 0 && bytes >= TELLING && !copy.paused && ms > 0) lane.speed = (bytes * 1000) / ms;
+      if (code === 0 && bytes >= TELLING && !copy.paused && ms > 0) lane.rates[direction] = (bytes * 1000) / ms;
     });
   }
 

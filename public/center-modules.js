@@ -3,6 +3,7 @@
 // Account identity, Usage dashboard, Settings, Theme, and Sign-Out live in their own traditional
 // Account Menu & Settings surfaces.
 import { whenInZone } from './tasks.js';
+import { zoneSuffix } from './task-scope.js';
 import { getUiConfig, readLegacyCenterPrefs } from './ui-prefs.js';
 
 /** Groups rendered inside the Workbench (both desktop two-column and mobile one-handed layouts). */
@@ -25,7 +26,7 @@ function tasksStatus(f) {
   const on = t.list.filter((x) => x.enabled);
   if (!on.length) return `${t.list.length} 个已停用`;
   const next = on.map((x) => x.nextRunAt).filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
-  return next ? `下次 ${whenInZone(next, t.timezone).replace(/^今天 /, '')}` : `${on.length} 个已启用`;
+  return next ? `下次 ${whenInZone(next, t.timezone).replace(/^今天 /, '')}${zoneSuffix(t.timezone)}` : `${on.length} 个已启用`;
 }
 
 function monitorStatus(f) {

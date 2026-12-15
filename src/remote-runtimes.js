@@ -14,6 +14,8 @@ import { normalizeModels } from './models.js';
 import { launcherCommand, launcherInput } from './remote-launcher.js';
 import { DurableChild, HOST_VERSION, HostConnection } from './run-link.js';
 import { REMOTE_BIN, REMOTE_PROVIDERS } from './runtimes.js';
+import { ACP_FEATURES, acpAdapter, adapterField } from './acp-adapters.js';
+import { AcpService } from './acp-service.js';
 
 // Remote runtimes (跨电脑运行): a reply can run on one of the owner's own computers instead of
 // this server, so the Claude Code / Codex / Antigravity logged in THERE does the work (its plan limits, its
@@ -31,11 +33,12 @@ import { REMOTE_BIN, REMOTE_PROVIDERS } from './runtimes.js';
 // Services are named as here (`claude`, `codex`, `gemini`); the command there is REMOTE_BIN's.
 
 export const REMOTE_TOOLS = REMOTE_PROVIDERS;
-export const TOOL_NAME = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity' };
-const CLI_NAME = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity' };
+export const TOOL_NAME = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', ...adapterField('name') };
+const CLI_NAME = { ...TOOL_NAME, claude: 'Claude Code' };
 // What the page offers for a service on another computer: no /btw (a second process there) and
 // no live Claude context probe (it reads this server's session files).
 export const REMOTE_FEATURES = {
+  ...ACP_FEATURES,
   claude: { compact: true, btw: false, context: false, commands: true },
   codex: { compact: true, btw: false, context: true, commands: false },
   gemini: { compact: true, btw: false, context: true, commands: false },
@@ -71,6 +74,7 @@ export class RemoteHosts {
     this.sshPrefixArgs = cfg.remoteSshPrefixArgs || cfg.monitorSshPrefixArgs || [];
     this.sshConfigPath = cfg.sshConfigPath || join(homedir(), '.ssh', 'config');
     this.items = [];
+    this.enabled = REMOTE_TOOLS.filter((id) => !acpAdapter(id) || cfg.remoteAcpProviders?.includes(id));
     this.status = new Map(); // host → { at, online, error, os, home, hostname, tools, probing }
     this.onChange = null;
     // This server's port, which a remote run's tunnel leads to (server.js knows the one in use).
@@ -84,7 +88,7 @@ export class RemoteHosts {
       .map((h) => ({
         host: h.host, name: String(h.name || h.host).slice(0, 40), addedAt: h.addedAt || null,
         // The CLIs the last successful probe found, so the picker keeps them while it is offline.
-        tools: (Array.isArray(h.tools) ? h.tools : []).filter((t) => REMOTE_TOOLS.includes(t)),
+        tools: (Array.isArray(h.tools) ? h.tools : []).filter((t) => this.enabled.includes(t)),
       }));
   }
 
@@ -105,7 +109,7 @@ export class RemoteHosts {
     return {
       host: h.host, name: h.name, online: s.online ?? null, error: s.error || '', os: s.os || null,
       hostname: s.hostname || null, probing: Boolean(s.probing), checkedAt: s.at ? new Date(s.at).toISOString() : null,
-      tools: Object.fromEntries(REMOTE_TOOLS.map((t) => [t, s.tools?.[t] ? { name: CLI_NAME[t], version: shortVersion(s.tools[t].version), ok: s.tools[t].ok } : null])),
+      tools: Object.fromEntries(this.enabled.map((t) => [t, s.tools?.[t] ? { name: CLI_NAME[t], version: shortVersion(s.tools[t].version), ok: s.tools[t].ok } : null])),
     };
   }
 
@@ -247,25 +251,25 @@ export class RemoteHosts {
     const res = await this.sftp(host, [
       '-mkdir .mambabot', '-mkdir .mambabot/uploads',
       ...files.map((u) => `put "${String(u.path).replace(/"/g, '')}" ".mambabot/uploads/${nameOf(u)}"`),
-    ], copyTimeout(bytes), bytes);
+    ], copyTimeout(bytes), bytes, 'put');
     if (res.code !== 0) {
       throw new Error(explainRemote(this.get(host)?.name || host, res.stderr, res.code) || `附件传到「${this.get(host)?.name || host}」失败`);
     }
     return new Map(files.map((u) => [u.id, [home, '.mambabot', 'uploads', nameOf(u)].join(sep)]));
   }
 
-  sftp(host, commands, timeoutMs, bytes) {
+  sftp(host, commands, timeoutMs, bytes, direction = 'get') {
     return new Promise((resolve) => {
       let child;
       try {
         child = this.spawnImpl(this.cfg.sftpBin || 'sftp', [
-          ...(this.cfg.sftpPrefixArgs || []), ...lanes.options(host), '-q', '-b', '-', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', '--', host,
+          ...(this.cfg.sftpPrefixArgs || []), ...lanes.options(host, direction), '-q', '-b', '-', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', '--', host,
         ], { stdio: ['pipe', 'pipe', 'pipe'] });
       } catch (err) {
         resolve({ code: -1, stderr: err.message });
         return;
       }
-      lanes.copy(host, child, bytes);
+      lanes.copy(host, child, bytes, direction);
       let stderr = '';
       let stdout = '';
       let done = false;
@@ -296,7 +300,7 @@ export class RemoteHosts {
       // the owner's computers are Windows, then a POSIX shell.
       let res = null;
       for (const os of st.os ? [st.os] : ['windows', 'linux']) {
-        res = await this.exec(host, os, { mode: 'probe', tools: REMOTE_TOOLS.map((t) => REMOTE_BIN[t]) });
+        res = await this.exec(host, os, { mode: 'probe', tools: this.enabled.map((t) => REMOTE_BIN[t]) });
         if (res.info || res.offline) break;
       }
       st.at = Date.now();
@@ -306,8 +310,8 @@ export class RemoteHosts {
         st.os = PLATFORM_OS[res.info.platform] || 'linux';
         st.home = res.info.home;
         st.hostname = res.info.host;
-        st.tools = Object.fromEntries(REMOTE_TOOLS.map((t) => [t, res.info.tools?.[REMOTE_BIN[t]] || null]));
-        const tools = REMOTE_TOOLS.filter((t) => st.tools[t]);
+        st.tools = Object.fromEntries(this.enabled.map((t) => [t, res.info.tools?.[REMOTE_BIN[t]] || null]));
+        const tools = this.enabled.filter((t) => st.tools[t]);
         if (this.get(host) && tools.join() !== (this.get(host).tools || []).join()) {
           this.get(host).tools = tools;
           await this.save();
@@ -335,12 +339,12 @@ export class RemoteHosts {
     return res.info;
   }
 
-  /** Installs `tool` on `host` with npm (run-host.cjs `install`). Resolves to { ok, after, out } or { error }. */
-  async installTool(host, tool, { pkg, registries = [] } = {}) {
+  /** Only a server-side registry entry can supply a vendor installer. */
+  async installTool(host, tool, { pkg, registries = [], installer } = {}) {
     if (!this.get(host)) throw Object.assign(new Error('这台电脑没有接入'), { status: 404 });
     const os = this.osOf(host) || (await this.probe(host), this.osOf(host));
     if (!os) return { ok: false, error: '连不上这台电脑' };
-    const res = await this.exec(host, os, { mode: 'install', tool, pkg, registries }, UPDATE_TIMEOUT_MS);
+    const res = await this.exec(host, os, { mode: 'install', tool, pkg, registries, installer }, UPDATE_TIMEOUT_MS);
     return res.info || { ok: false, error: res.error || '安装没有返回结果' };
   }
 
@@ -487,10 +491,11 @@ export class RemoteServices {
     if (at < 0) return null;
     const provider = key.slice(0, at);
     const host = key.slice(at + 1);
-    if (!REMOTE_TOOLS.includes(provider) || !this.hosts.get(host)) return null;
+    if (!(this.hosts.enabled || REMOTE_TOOLS).includes(provider) || !this.hosts.get(host)) return null;
     let s = this.services.get(key);
     if (!s) {
       if (provider === 'claude') s = new RemoteClaude(this, host);
+      else if (acpAdapter(provider)) s = new AcpService(this.cfg, provider, this.hosts, host);
       else if (provider === 'gemini') {
         // That computer's own `agy` and login (no --gemini-dir); checked without a model call.
         s = new GeminiService({

@@ -3,6 +3,7 @@
 // tapping any task drills into L3 for full status switching, notes & planner comments.
 import { icon } from './icons.js';
 import { el } from './dom.js';
+import { scopeName, wallTime, zoneSuffix } from './task-scope.js';
 
 const STATUS = { todo: '未开始', started: '进行中', partial: '部分完成', done: '已完成', skipped: '跳过', missed: '错过', snoozed: '推迟' };
 const SETTABLE = ['todo', 'started', 'partial', 'done', 'skipped'];
@@ -37,7 +38,7 @@ const nowHm = () => { const t = new Date(); return `${pad(t.getHours())}:${pad(t
 
 function setClock(now) {
   if (!now || !Number.isFinite(now.offsetMin)) return;
-  st.clock = { offsetMin: now.offsetMin, skew: Number.isFinite(now.epochMs) ? now.epochMs - Date.now() : 0 };
+  st.clock = { tz: now.tz, offsetMin: now.offsetMin, skew: Number.isFinite(now.epochMs) ? now.epochMs - Date.now() : 0 };
 }
 
 function serverNow() {
@@ -433,17 +434,11 @@ function render() {
     sec.append(el('strong', '', `当日自动定时任务（${st.scheduledTasks.length}）`));
     for (const tk of st.scheduledTasks) {
       // In the server's clock, like the day's blocks and the task's own schedule text (cron runs there).
-      let hm = '';
-      if (tk.nextRunAt) {
-        const at = Date.parse(tk.nextRunAt);
-        if (st.clock) {
-          const d = new Date(at + st.clock.offsetMin * 60000);
-          hm = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
-        } else {
-          hm = new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-        }
-      }
-      sec.append(el('p', 'sheet-muted', `${hm} · ${tk.name}（${tk.scheduleText}）`));
+      const tz = st.clock?.tz;
+      const hm = wallTime(tk.nextRunAt, tz).slice(-5) + zoneSuffix(tz);
+      const label = scopeName(tk.projectId, ctx.projects?.() || []);
+      const row = button('dl-task-main', `${hm} · ${tk.name} · ${label}`, () => ctx.openScheduled(tk));
+      sec.append(row);
     }
     root.append(sec);
   }

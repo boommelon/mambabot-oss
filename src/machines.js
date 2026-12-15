@@ -215,8 +215,8 @@ export class MachineStore {
     const master = await this.master(m);
     if (master && master.code !== 0 && offline(master)) return master;
     const res = await run(this.sftpBin, [
-      ...this.sftpPrefixArgs, ...(copyBytes ? lanes.options(m.host) : []), '-q', '-b', '-', ...this.sshOptions(), '--', m.host,
-    ], { input: `${commands.join('\n')}\n`, timeoutMs, onChild: (child) => { if (copyBytes) lanes.copy(m.host, child, copyBytes); } });
+      ...this.sftpPrefixArgs, ...(copyBytes ? lanes.options(m.host, 'get') : []), '-q', '-b', '-', ...this.sshOptions(), '--', m.host,
+    ], { input: `${commands.join('\n')}\n`, timeoutMs, onChild: (child) => { if (copyBytes) lanes.copy(m.host, child, copyBytes, 'get'); } });
     // A failure may mean the shared connection died with the tunnel: check it next time.
     if (res.code === 0 && this.sshBin) this.masterAt.set(m.id, Date.now());
     else this.masterAt.delete(m.id);

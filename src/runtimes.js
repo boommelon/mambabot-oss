@@ -7,12 +7,13 @@
 // `claude@<ssh alias>` / `codex@<ssh alias>` / `gemini@<ssh alias>` for the CLI on another
 // computer (`agy` is accepted for `gemini`, there and here).
 
-export const PROVIDERS = ['claude', 'codex', 'gemini'];
-export const REMOTE_PROVIDERS = ['claude', 'codex', 'gemini'];
+import { ACP_ADAPTERS, adapterField } from './acp-adapters.js';
+export const PROVIDERS = ['claude', 'codex', 'gemini', ...ACP_ADAPTERS.map((d) => d.id)];
+export const REMOTE_PROVIDERS = [...PROVIDERS];
 /** The command each service is on the owner's other computers (Antigravity's CLI is `agy`). */
-export const REMOTE_BIN = { claude: 'claude', codex: 'codex', gemini: 'agy' };
+export const REMOTE_BIN = { claude: 'claude', codex: 'codex', gemini: 'agy', ...adapterField('bin') };
 const ACCOUNT_PROVIDERS = new Set(['claude', 'gemini']);
-const REMOTE_RE = /^(claude|codex|gemini|agy)@([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+const REMOTE_RE = /^([a-z0-9-]+)@([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 
 export function runtimeId(provider, account = null, machine = null) {
   if (machine) return `${provider}@${machine}`;
@@ -37,7 +38,10 @@ export function parseRuntime(id) {
   if (typeof id !== 'string' || !id) return null;
   if (id === 'agy') return { provider: 'gemini', account: null };
   const remote = id.match(REMOTE_RE);
-  if (remote) return { provider: remote[1] === 'agy' ? 'gemini' : remote[1], account: null, machine: remote[2] };
+  if (remote) {
+    const provider = remote[1] === 'agy' ? 'gemini' : remote[1];
+    return REMOTE_PROVIDERS.includes(provider) ? { provider, account: null, machine: remote[2] } : null;
+  }
   const i = id.indexOf(':');
   const rawProvider = i < 0 ? id : id.slice(0, i);
   const provider = rawProvider === 'agy' ? 'gemini' : rawProvider;

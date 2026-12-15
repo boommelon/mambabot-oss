@@ -107,7 +107,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
   catalog.claudeDir = rt.claudeDir;
   const contextProbe = new ContextProbe({ cfg });
   contextProbe.claudeDir = rt.claudeDir;
+  const projects = new ProjectStore(cfg);
+  await projects.load();
   const scheduler = new TaskScheduler({ cfg, log });
+  scheduler.projectExists = (id) => Boolean(projects.get(id));
   scheduler.validateModel = (model, effort, p = null) => {
     const on = p || rt.provider();
     return catalog.validate(model || rt.defaultSel(on).model, effort, on);
@@ -119,7 +122,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
   const taskMcp = new TaskMcp({
     scheduler,
-    info: () => ({
+    info: (runId) => ({
+      timezone: serverTimeZone(),
+      currentProjectId: [...runs.active.values()].find((r) => r.id === runId)?.conv?.projectId || null,
+      projects: projects.list().map(({ id, name }) => ({ id, name })),
       defaults: rt.defaultSel(rt.provider()),
       models: catalog.modelsFor().map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
       defaultRuntime: idOfRuntime(rt.defaultRuntime()),
@@ -141,8 +147,6 @@ export async function createApp(cfg = loadConfig(), log = console) {
     cfg, uploads, hostFiles, show: async (runId, file) => runs.addFile(runId, file), cwdOf: (runId) => runs.cwdOf(runId),
     fetchRemote: (runId, raw) => fetchRunFile(rt.remoteHosts, [...runs.active.values()].find((r) => r.id === runId)?.remote, raw),
   });
-  const projects = new ProjectStore(cfg);
-  await projects.load();
   const machines = new MachineStore(cfg, log);
   await machines.load();
   machines.extraRootsOf = (id) => projects.list().filter((p) => p.remote?.machineId === id).map((p) => p.remote.path);
@@ -159,7 +163,6 @@ export async function createApp(cfg = loadConfig(), log = console) {
   clis.schedule();
   const cliRoutes = await createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp });
   const fileOps = createFileOpsRoutes({ projects, machines });
-  scheduler.projectExists = (id) => Boolean(projects.get(id));
   scheduler.onChange = () => events.emit('tasks', { tasks: scheduler.list() });
   wireTaskNotices({ scheduler, browser, store, notifications });
   const versionService = new VersionService({
@@ -188,6 +191,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
   await devices.load();
   const extensions = new ExtensionRegistry(cfg);
   await extensions.load();
+  runs.extensions = extensions;
+  taskMcp.extensions = extensions;
   const usageLedger = new UsageLedger(cfg.dataDir);
   await usageLedger.load();
   taskMcp.todos = center.todos;
@@ -239,6 +244,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     return optsOnly ? o : computeContextMeter(conv, o);
   };
   const chats = createChatRoutes({
+    switchingCli: (provider) => clis.recovering === provider,
+    failover,
     cfg, store, catalog, uploads, runs, projects, machines, remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs,
     contextProbe, side, shares, runTools, linkStats, events, projectConfig, memoryMeta: memory.handoffBriefMeta,
     getPrefs: () => prefs, maxRuns, provider: rt.provider, providerName: rt.providerName,
@@ -247,7 +254,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     sharedSessions: rt.sharedSessions, runtimeOf: rt.runtimeOf, providerOfTask: rt.providerOfTask,
     dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan, meterOf,
   });
-  const chatExtra = createChatExtraRoutes({ store, runs, projects, shares, side, events });
+  const chatExtra = createChatExtraRoutes({ store, runs, projects, shares, side, events, notifications });
   const ptyRoutes = createTerminalWsRoutes({ cfg, sessions, projects, machines, pty });
   const gitRoutes = createGitRoutes({ projects, projectConfig, checkpoints, store, runs, cwdOf });
   const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log });
@@ -344,17 +351,19 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (NOTIFY_PATH.test(path)) return notifyRoutes.api(req, res, url, method);
     if (MEMORY_API_PATH.test(path)) return memory.ownerApi(req, res, url, method);
     if (path === '/api/providers' && method === 'GET') return accounts.providersApi(res);
-    if (path === '/api/providers/gemini/check' && method === 'POST') return accounts.checkProvider(req, res, 'gemini');
-    if (path === '/api/providers/codex/check' && method === 'POST') return accounts.checkProvider(req, res, 'codex');
+    if (path === '/api/acp/diagnostics' && ['GET', 'POST'].includes(method)) return accounts.acpDiagnostics(req, res);
+    const checkService = /^\/api\/providers\/([a-z]+)\/check$/.exec(path);
+    if (checkService && method === 'POST') return accounts.checkProvider(req, res, checkService[1]);
     if (path === '/api/account-links' && method === 'GET') return sendJson(res, 200, { links: cfg.accountLinks || [] });
     if (path === '/api/claude-accounts' && method === 'GET') return accounts.claudeAccountsApi(res);
     if (path === '/api/gemini-accounts' && method === 'GET') return accounts.geminiAccountsApi(res);
     if (path === '/api/account' && method === 'GET') return accounts.accountApi(res, url);
+    if (path === '/api/account/reset-credit' && method === 'POST') return accounts.resetCredit(req, res);
     if (path === '/api/commands' && method === 'GET') return accounts.commandsApi(res, url);
     if (path === '/api/system' && method === 'GET') {
       return sendJson(res, 200, { ...(await hostMemory()), activeRuns: runs.activeCount, maxRuns: maxRuns(), maxRunsCap: MAX_RUNS_CAP });
     }
-    if (path.startsWith('/api/tasks')) return panels.tasksApi(req, res, path, method);
+    if (path.startsWith('/api/tasks')) return panels.tasksApi(req, res, path, method, url.searchParams);
     const fop = path.match(/^\/api\/projects\/([^/]+)\/(fs|search)(?:\/([^/]+))?$/);
     if (fop && (ID_RE.test(fop[1]) || fop[1] === 'default')) return fileOps.handle(req, res, url, method, fop[1], fop[2], fop[3]);
     const gop = path.match(/^\/api\/projects\/([^/]+)\/(config|git)(?:\/([^/]+))?$/);
@@ -393,7 +402,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (!conv) throw new HttpError(404, '对话不存在');
     if (m[2] === 'fork' && method === 'POST') return chatExtra.forkConversation(req, res, conv);
     if (m[2] === 'search' && method === 'GET') return chatExtra.searchBranch(res, conv, url);
-    if (m[2] === 'read' && method === 'POST') return chatExtra.markRead(res, conv);
+    if (m[2] === 'read' && method === 'POST') return chatExtra.markRead(res, conv, await readBody(req));
     if (m[2] === 'messages' && m[3] && method === 'DELETE') return chatExtra.deleteMessage(res, conv, m[3]);
     const handled = await chats.handleConversation(req, res, url, method, conv, m[2], m[3]);
     if (!m[2] && method === 'PATCH') events.emit('conv', { action: 'upsert', conversation: conversationSummary(conv, runs) });

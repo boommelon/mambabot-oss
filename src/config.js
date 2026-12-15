@@ -1,4 +1,5 @@
 import { homedir } from 'node:os';
+import { acpConfig } from './acp-adapters.js';
 import { join } from 'node:path';
 import { parseClaudeAccounts, parseGeminiAccounts } from './claude-accounts.js';
 
@@ -37,6 +38,7 @@ export function loadConfig(overrides = {}) {
     dataDir: env.AW_DATA_DIR || join(home, '.local/share/assistant-web'),
     claudeBin: env.AW_CLAUDE_BIN || join(home, '.local/bin/claude'),
     claudePrefixArgs: [],
+    ...acpConfig(env),
     geminiBin: env.AW_GEMINI_BIN || '',
     geminiPrefixArgs: [],
     geminiDir: env.AW_GEMINI_DIR || join(home, '.config/mambabot-antigravity'),

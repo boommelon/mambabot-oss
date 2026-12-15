@@ -6,6 +6,7 @@ import {
   listBrowserTabs, navigateBrowserTab, newBrowserTab,
 } from './browser-control.js';
 import { HttpError, readBody, sendJson } from './http.js';
+import { extensionAction } from './routes-extensions.js';
 
 export const ECOSYSTEM_PATH = /^\/api\/(devices|extensions|doctor|usage\/analytics|browser\/control)(\/|$)/;
 
@@ -25,14 +26,13 @@ export function createEcosystemRoutes({
       } catch (err) { throw new HttpError(err.status || 400, err.message); }
     }
 
-    if (path === '/api/extensions' && method === 'GET') {
-      return sendJson(res, 200, await extensions.discover());
-    }
-    if (path === '/api/extensions/toggle' && method === 'PUT') {
-      const body = await readBody(req);
+    if (path === '/api/extensions' || path.startsWith('/api/extensions/')) {
+      const body = method === 'GET' ? {} : await readBody(req);
       try {
-        return sendJson(res, 200, await extensions.setEnabled(body.id, Boolean(body.enabled)));
-      } catch (err) { throw new HttpError(err.status || 400, err.message); }
+        return sendJson(res, 200, await extensionAction({ extensions, runtimeList, projects }, path, method, body));
+      } catch (err) {
+        throw new HttpError(err.status || 500, err.status ? err.message : '扩展检查失败，请稍后再试');
+      }
     }
 
     if (path === '/api/doctor' && method === 'GET') {

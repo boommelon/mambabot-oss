@@ -23,6 +23,11 @@ export async function createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskM
 
   async function api(req, res, url, method) {
     const path = url.pathname;
+    if (path === '/api/cli/recovery' && method === 'GET') return sendJson(res, 200, { items: clis.recoveryOptions() });
+    if (path === '/api/cli/recovery' && method === 'POST') {
+      const body = await readBody(req);
+      try { return sendJson(res, 200, { items: await clis.recover(body) }); } catch (err) { return fail(err); }
+    }
     if (path === '/api/cli/settings' && method === 'GET') {
       // For the context ring and the service rows: which CLIs have settings, and 「压缩时机」.
       return sendJson(res, 200, { compact: await settings.compactSummary() });

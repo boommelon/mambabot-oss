@@ -15,7 +15,9 @@ const quiet = { info() {}, warn() {}, error() {} };
 
 export async function makeDirs() {
   const root = await mkdtemp(join(tmpdir(), 'aw-test-'));
-  return { root, configDir: join(root, 'config'), dataDir: join(root, 'data'), claudeCwd: root, cleanup: () => rm(root, { recursive: true, force: true }) };
+  // A just-exited run host can briefly keep the test cwd locked on Windows.
+  return { root, configDir: join(root, 'config'), dataDir: join(root, 'data'), claudeCwd: root,
+    cleanup: () => rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }) };
 }
 
 export async function startApp(dirs, overrides = {}) {

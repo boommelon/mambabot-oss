@@ -5,6 +5,7 @@ import { eachLine, killProcessTree, managedSpawnOptions } from './proc.js';
 import { Checkpoint, localFailure } from './run-recovery.js';
 import { StreamTranslator, approvalDetail, clipError, decisionReason, summarizeTool, toolDiff } from './stream.js';
 import { GeminiRunner, splitGeminiModelId } from './gemini.js';
+import { ACP_ADAPTERS, runnerKey } from './acp-adapters.js';
 import { CodexRunner } from './codex.js';
 import { PERMISSION_MODES, buildHandoff, catalogKey, projectNote, remoteNote } from './runtimes.js';
 
@@ -27,6 +28,7 @@ export class RunManager {
     this.claudeDir = () => undefined;
     this.provider = () => 'claude';
     this.gemini = new GeminiRunner(this);
+    for (const descriptor of ACP_ADAPTERS) this[descriptor.id] = new GeminiRunner(this, descriptor);
     this.codex = new CodexRunner(this);
     this.onRunStart = null;
     this.onApprovalChange = null;
@@ -67,14 +69,10 @@ export class RunManager {
       }
       return run;
     };
-    if (account && geminiAccount !== undefined) return armTimeout(this.gemini.start(conv, message, content, {
-      model, effort, runId, permissionMode, cwd, project, mcpServers, account, geminiDir, geminiService, compact,
-    }));
-    if (provider === 'gemini') return armTimeout(this.gemini.start(conv, message, content, {
-      model, effort, runId, permissionMode, cwd, project, mcpServers, account, geminiDir, geminiService, compact, remote,
-    }));
-    if (provider === 'codex') return armTimeout(this.codex.start(conv, message, content, {
-      model, effort, runId, permissionMode, cwd, project, mcpServers, thread: codexThread, compact, remote,
+    const key = runnerKey(provider, this.cfg, remote);
+    const backend = key === 'claude' && account && geminiAccount !== undefined ? 'gemini' : key;
+    if (backend !== 'claude') return armTimeout(this[backend].start(conv, message, content, {
+      model, effort, runId, permissionMode, cwd, project, mcpServers, compact, remote, thread: codexThread, account, geminiDir, geminiService,
     }));
     message.provider = 'claude';
     if (account && !remote) message.account = account;
@@ -537,13 +535,15 @@ export class RunManager {
     msg.finishedAt = new Date().toISOString();
     conv.lastReplyAt = msg.finishedAt;
     this.store.touch(conv);
-    this.setStatus(run, status, error);
+    msg.status = status;
     this.active.delete(conv.id);
     this.recent.set(conv.id, run);
     setTimeout(() => { if (this.recent.get(conv.id) === run) this.recent.delete(conv.id); }, RECENT_KEEP_MS).unref();
     this.log.info(`回复结束 conv=${conv.id} run=${run.id} status=${status}`);
     Promise.resolve(this.onRunEnd?.(run)).catch(() => {});
-    Promise.resolve(this.onRunSettled?.(run, run.timedOut ? 'timeout' : status, error || null)).catch(() => {});
+    // A handoff owns the terminal status: do not broadcast an error before it resolves.
+    const moving = this.onRunSettled?.(run, run.timedOut ? 'timeout' : status, error || null);
+    if (!moving) this.setStatus(run, status, error);
     const done = () => {
       this.emit(run, { type: 'end' });
       run.listeners.clear();
@@ -551,7 +551,7 @@ export class RunManager {
       run._resolveDone?.();
     };
     // Last changes to the reply before it is saved (images it shows are copied, see server.js).
-    Promise.resolve()
+    Promise.resolve(moving)
       .then(() => this.beforeSave?.(run))
       .catch((err) => this.log.warn('回复收尾失败', conv.id, err.message))
       .then(() => this.store.saveNow(conv))

@@ -9,6 +9,8 @@ import { CodexService } from './codex.js';
 import { GeminiService } from './gemini.js';
 import { ModelCatalog } from './models.js';
 import { REMOTE_BIN } from './runtimes.js';
+import { acpAdapter } from './acp-adapters.js';
+import { fingerprint, recoveryOptions, recoverCli } from './cli-recovery.js';
 
 // Keeps the AI CLIs current so a model can be used as soon as its provider ships it (only an
 // up-to-date CLI lists it). Every few hours, and when the owner refreshes the model list:
@@ -109,7 +111,7 @@ export class CliUpdater {
     }
     // There: `id` is the service (`gemini@pc`), `tool` the CLI (`agy`).
     for (const h of this.rt?.remoteHosts?.items || []) {
-      for (const p of h.tools || []) out.push({ id: `${p}@${h.host}`, tool: REMOTE_BIN[p] || p, provider: p, host: h.host, hostName: h.name });
+      for (const p of h.tools || []) if (!acpAdapter(p)) out.push({ id: `${p}@${h.host}`, tool: REMOTE_BIN[p] || p, provider: p, host: h.host, hostName: h.name });
     }
     return out;
   }
@@ -133,6 +135,9 @@ export class CliUpdater {
 
   view() { return { autoUpdate: this.autoUpdate, checking: Boolean(this.running), items: this.targets().map((t) => this.itemOf(t)) }; }
 
+  recoveryOptions() { return recoveryOptions(this); }
+  recover(body) { return recoverCli(this, body, BIN_FIELD[body.id]); }
+
   /** One line per CLI for 版本与更新 › 运行环境: `0.177.3 · 最新`. */
   summary() {
     return this.view().items.map((i) => ({
@@ -144,7 +149,7 @@ export class CliUpdater {
   /** The CLI behind a provider row of Settings (`claude`, `codex`, `gemini`, `codex@host`). */
   forProvider(id) {
     const s = String(id || '');
-    const t = this.targets().find((x) => x.id === s || (s.startsWith('gemini') && !x.host && (x.tool === 'agy' || x.tool === 'gemini'))
+    const t = this.targets().find((x) => x.id === s || (s.startsWith('gemini') && !s.includes('@') && !x.host && (x.tool === 'agy' || x.tool === 'gemini'))
       || (s.startsWith('claude') && !s.includes('@') && x.id === 'claude'));
     if (!t) return null;
     const i = this.itemOf(t);
@@ -153,6 +158,7 @@ export class CliUpdater {
 
   /** Every CLI in turn (one download at a time on a small server). */
   checkAll({ update = this.autoUpdate, manual = false } = {}) {
+    if (this.recovering) return Promise.resolve(this.view());
     if (this.running) return this.running;
     const work = (async () => {
       for (const t of this.targets()) {
@@ -195,7 +201,7 @@ export class CliUpdater {
     const current = t.host ? await this.remoteVersion(t) : await this.version(t.bin);
     this.record(t.id, { version: current, latest: latest || current, checkedAt: new Date(this.now()).toISOString(), lastError: null });
     const behind = Boolean(latest && current && compareVersions(latest, current) > 0 && s.badVersion !== latest);
-    if (!update) return;
+    if (!update || (s.pausedVersion && s.pausedVersion === latest)) return;
     if (t.host) {
       // There: Claude Code's own updater (made to run beside a running Claude), Codex through npm,
       // Antigravity's own updater (no release feed to compare with: asked now and then).
@@ -280,10 +286,12 @@ export class CliUpdater {
   async switchTo(t, bin, version, before) {
     const field = BIN_FIELD[t.tool];
     const old = this.cfg[field];
+    const digest = await fingerprint(this.root, t.tool, old, before);
     this.cfg[field] = bin;
     this.record(t.id, {
       bin, seedBin: this.cfg.cliSeeds?.[field] ?? old, version, latest: version, badVersion: null, lastError: null,
-      updatedAt: new Date(this.now()).toISOString(), previous: { bin: old, version: before },
+      updatedAt: new Date(this.now()).toISOString(), pausedVersion: null,
+      previous: { bin: old, version: before, ...(digest ? { sha256: digest } : {}) },
     });
     await this.save();
     try {

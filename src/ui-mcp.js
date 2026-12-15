@@ -1,5 +1,5 @@
 // Flat, zero-oneOf MCP tools for real-time MambaBot UI customization (Claude / Codex / Antigravity safe).
-import { FAILOVER_TOOL_NAMES } from './failover-tools.js';
+export { SAFE_UI_MCP_TOOLS, isSafeUiMcpTool } from './task-tool-policy.js';
 import { DISTILL_DAYS_OPTIONS } from './memory-hub.js';
 import { GUIDANCE_MODES, LIFECYCLE_STAGES } from './lifecycle.js';
 import {
@@ -202,30 +202,6 @@ export const UI_TOOLS = [
 ];
 
 export const UI_TOOL_NAMES = new Set(UI_TOOLS.map((t) => t.name));
-
-/** Reversible, non-sensitive UI tools that can execute immediately without blocking on approval cards. */
-export const SAFE_UI_MCP_TOOLS = [
-  'get_platform_capabilities',
-  'get_ui_config',
-  'edit_ui_layout',
-  'undo_ui_config',
-  'reset_ui_config',
-  // The owner's own 额度用完时自动换用 chain (failover.js): shown and undone in Settings.
-  ...FAILOVER_TOOL_NAMES,
-  // cli-settings-mcp.js: only harmless CLI settings are offered, and only MambaBot's replies change.
-  'get_cli_settings',
-  'set_cli_setting',
-];
-
-const SAFE_SET = new Set(SAFE_UI_MCP_TOOLS);
-
-/** Matches Claude/Codex/Antigravity MCP tool names (e.g. mcp__assistant-tasks__edit_ui_layout). */
-export function isSafeUiMcpTool(toolName) {
-  const s = String(toolName || '').trim();
-  if (SAFE_SET.has(s)) return true;
-  const m = s.match(/^mcp__assistant-tasks__([\w-]+)$/);
-  return Boolean(m && SAFE_SET.has(m[1]));
-}
 
 export async function uiToolCall(adapter, name, args = {}) {
   switch (name) {

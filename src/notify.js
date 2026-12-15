@@ -256,12 +256,21 @@ export class NotificationHub {
     return { items: this.inbox.slice(0, Math.max(1, Math.min(MAX_INBOX, limit))), unread: this.unreadCount() };
   }
 
-  async markRead(id = 'all') {
+  markRead(id = 'all') {
+    return this.markMatching((item) => id === 'all' || item.id === id);
+  }
+
+  // Bind receipts to rendered replies, not the time a delayed request reached this server.
+  markRepliesRead(convId, ids, legacyThrough) {
+    return this.markMatching((item) => item.convId === convId
+      && (item.kind === 'run_done' || item.kind === 'run_error')
+      && (item.replyId ? ids.has(item.replyId) : item.ts <= legacyThrough));
+  }
+
+  async markMatching(matches) {
     let changed = false;
     for (const item of this.inbox) {
-      if (id === 'all' || item.id === id) {
-        if (!item.read) { item.read = true; changed = true; }
-      }
+      if (!item.read && matches(item)) { item.read = true; changed = true; }
     }
     if (changed) {
       await this.saveInbox();
@@ -321,7 +330,7 @@ export class NotificationHub {
   }
 
   /** Records an in-app notification, broadcasts live over SSE, and dispatches outbound channels. */
-  async dispatch({ kind = 'info', severity = 'normal', title = '', body = '', convId = null, taskId = null } = {}) {
+  async dispatch({ kind = 'info', severity = 'normal', title = '', body = '', convId = null, taskId = null, replyId = null } = {}) {
     const sev = SEVERITIES.includes(severity) ? severity : 'normal';
     const item = {
       id: randomUUID(),
@@ -331,6 +340,7 @@ export class NotificationHub {
       title: String(title || 'MambaBot 通知').slice(0, 120),
       body: String(body || '').slice(0, 400),
       ...(convId ? { convId } : {}),
+      ...(replyId ? { replyId } : {}),
       ...(taskId ? { taskId } : {}),
       read: false,
     };

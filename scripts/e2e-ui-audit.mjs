@@ -637,7 +637,7 @@ async function runProfile(browser, ctx, seeded, profile) {
   await page.waitForTimeout(180);
   await checkInvariants(page, `${name}:settings-ai-L2`);
   await page.locator('#settings-body .dd-row-main', { hasText: '扩展、MCP 与技能' }).click();
-  await page.waitForSelector('#settings-body .eco-box .seg', { timeout: 4000 });
+  await page.waitForSelector('#settings-body .eco-box input[type="search"]', { timeout: 4000 });
   await checkInvariants(page, `${name}:settings-extensions-L3`);
   await page.locator('#settings-dialog [data-close]').click();
   await page.waitForTimeout(150);

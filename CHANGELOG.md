@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-15 - v0.24.0: 工作空间定时任务、跨服务续接和扩展管理
+
+- **工作空间**：在项目菜单管理该空间的定时任务，或在任务中直接创建项目。全部、仅全局、单个空间可切换。待办转任务带入标题、备注与归属。调整归属会开始新对话，旧记录保留。每日任务、详情和预览在异地显示服务器时区。
+- **回复与通知**：侧栏看过的回复同步标记为已读；发送前和回复途中按设置换用服务，交接已记录的步骤。修复 Codex 对内置免审批工具的识别。额度页按支持情况显示重置卡；Codex 兑换需再次确认账号和消耗。
+- **扩展**：按服务、项目、来源检查。支持本机 Codex 的 MCP 启停校验、受限的 Claude 配置复用、无依赖文本技能包和版本回退。旧版仅按名称记下的开关不会直接套用到同名扩展，请核对后重新选择。
+- **运行环境**：修复 ACP 加载历史、协议错误分类与断线恢复。新增限时诊断、离线回放和四种默认关闭的实验性 ACP 适配器。远程 Antigravity 可从安装页发起；本机受管 CLI 保留可校验的旧版后可选择回退并跳过问题版本。上传和下载分别估速。
+
 ## 2026-12-12 - v0.23.0: One Way Into Settings, Each CLI's Own Settings, Failover, Web Push, Remote Antigravity and Remote Editing, Math and Diagrams, a Faster First Screen
 
 - **设置只有一个入口，什么都不重复（`public/sidebar-footer.js`, `public/settings.js`, `public/usage.js`, `src/ui-layout-migrate.js`）**：the sidebar's account menu duplicated Settings (two sign-out buttons, two paths to everything). The bottom row is now 设置: one tap opens Settings, and it only speaks when there is news (the default service at 85%+ of its quota first, then a new version), with the same dot on the menu button.

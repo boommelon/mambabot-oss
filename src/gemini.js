@@ -112,7 +112,7 @@ export class GeminiService {
     if (!this.remote) return this.setAvailability('error', 'Antigravity 服务器连接未通过检查');
     // Over SSH `agy` keeps its login in a file of its own: the desktop's sign-in (Windows'
     // credential manager) is out of its reach there.
-    const login = /authenticat|not logged in|log ?in|sign ?in|unauthori[sz]ed|credential|oauth/i.test(err.message);
+    const login = err.kind === 'auth' || /authenticat|not logged in|log ?in|sign ?in|unauthori[sz]ed|credential|oauth/i.test(err.message);
     const where = this.cfg.remoteName ? `「${this.cfg.remoteName()}」上的 ` : '';
     return this.setAvailability(login ? 'authentication_required' : 'error', login
       ? `${where}Antigravity 还没有登录：桌面上的登录远程连接用不了，用 SSH 连上那台电脑运行一次 agy login --no-browser`

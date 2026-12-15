@@ -110,7 +110,7 @@ test('a reply that hits its limit moves on through the chain, once per runtime',
     const replies = conv.messages.filter((m) => m.role === 'assistant');
     const [failed, moved] = replies.slice(-2);
     assert.equal(failed.id, sent.assistantMessage.id);
-    assert.equal(failed.status, 'error');
+    assert.equal(failed.status, 'transferred');
     assert.equal(moved.parentId, failed.parentId, 'the new reply answers the same message');
     assert.equal(conv.leafId, moved.id);
     assert.equal(moved.provider, 'codex');
@@ -147,7 +147,7 @@ test('a reply that hits its limit moves on through the chain, once per runtime',
     const both = await c.start('claude-limit codex-limit');
     conv = await settled(c, both.id, 2);
     const tries = conv.messages.filter((m) => m.role === 'assistant');
-    assert.deepEqual(tries.map((m) => [m.provider, m.status]), [['claude', 'error'], ['codex', 'error']]);
+    assert.deepEqual(tries.map((m) => [m.provider, m.status]), [['claude', 'transferred'], ['codex', 'error']]);
     assert.match(tries[1].error, /usage limit/);
     assert.deepEqual(tries[1].parts[0].failover.tried, ['claude', 'codex']);
     await until(() => app.notifications.list().items.some((n) => n.kind === 'run_error' && n.convId === both.id), 'final failure reported');

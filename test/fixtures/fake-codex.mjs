@@ -51,10 +51,22 @@ input.on('line', line => {
     case 'initialized': return;
     case 'account/read': return reply(message.id, { account: process.argv.includes('--logged-out') ? null : { type: 'chatgpt', email: 'codex@example.test', planType: 'plus' }, requiresOpenaiAuth: true });
     case 'account/rateLimits/read': {
+      const resets = join(process.env.CODEX_HOME || '/tmp', 'fake-reset.json');
+      if (existsSync(resets)) return reply(message.id, JSON.parse(readFileSync(resets, 'utf8')));
       // fake-codex-usage.json in CODEX_HOME: the primary limit to report (quota warnings).
       const usageFile = join(process.env.CODEX_HOME || '/tmp', 'fake-codex-usage.json');
       const primary = existsSync(usageFile) ? JSON.parse(readFileSync(usageFile, 'utf8')) : { usedPercent: 12, resetsAt: 1900000000 };
       return reply(message.id, { rateLimits: { primary, credits: { hasCredits: false } } });
+    }
+    case 'account/rateLimitResetCredit/consume': {
+      const resets = join(process.env.CODEX_HOME || '/tmp', 'fake-reset.json');
+      if (!existsSync(resets)) return reply(message.id, { outcome: 'noCredit' });
+      const state = JSON.parse(readFileSync(resets, 'utf8'));
+      if (state.rateLimitResetCredits?.credits?.[0]?.id !== message.params.creditId) return reply(message.id, { outcome: 'noCredit' });
+      state.rateLimitResetCredits = { availableCount: 0, credits: null };
+      state.rateLimits = { primary: { usedPercent: 0 } };
+      writeFileSync(resets, JSON.stringify(state));
+      return reply(message.id, { outcome: 'reset' });
     }
     case 'model/list': return reply(message.id, { data: models, nextCursor: null });
     case 'thread/start': return reply(message.id, { ...newThread(), model: message.params.model });
@@ -110,14 +122,14 @@ input.on('line', line => {
       if (text.includes('show-history')) return finish(`FIRST:${message.params.input[0].text}`);
       if (text.includes('codex-limit')) return finish('', 'failed', { message: "You've hit your usage limit. Upgrade to Pro or try again in 3 days." });
       if (isMcpPrompt(text)) { mcpPrompt(text, mcpServers).then(t => finish(t)); return; }
-      if (['permission', 'deny', 'mcp permission', 'mcp form', 'mcp form deny', 'question'].includes(text)) {
+      if (['permission', 'deny', 'mcp permission', 'mcp form', 'mcp form deny', 'mcp form safe', 'question'].includes(text)) {
         const id = 7000 + serial;
         const item = { id: `tool-${active}`, type: 'commandExecution', command: 'printf safe-test', cwd: '/tmp', status: 'inProgress' };
         notify('item/started', { threadId, turnId: active, item });
         if (text.startsWith('mcp form')) {
           approvals.set(id, 'form');
           return send({ id, method: 'mcpServer/elicitation/request', params: { threadId, turnId: active, serverName: 'assistant-tasks', mode: 'form',
-            _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'list_scheduled_tasks', tool_params: {} },
+            _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: text === 'mcp form safe' ? 'get_failover_chain' : 'list_scheduled_tasks', tool_params: {} },
             message: 'Allow list_scheduled_tasks?', requestedSchema: { type: 'object', properties: {} } } });
         }
         if (text === 'mcp permission' || text === 'question') {

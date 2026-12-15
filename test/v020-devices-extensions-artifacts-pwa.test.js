@@ -74,7 +74,7 @@ test('v0.20 DeviceRegistry: unifies host tables and fires offline watcher alert 
   }
 });
 
-test('v0.20 ExtensionRegistry: discovers builtin MCPs + skills and persists toggle state', async () => {
+test('ExtensionRegistry: discovers builtin MCPs and keeps unmanaged CLI skills read-only', async () => {
   const dirs = await makeDirs();
   try {
     const codexSkills = join(dirs.root, 'codex', 'skills', 'demo-skill');
@@ -86,15 +86,15 @@ test('v0.20 ExtensionRegistry: discovers builtin MCPs + skills and persists togg
     const d1 = await reg.discover();
     assert.ok(d1.mcpServers.some((s) => s.id === 'mambabot:assistant-tasks'));
     assert.ok(d1.mcpServers.some((s) => s.id === 'mambabot:browseros-neo'));
-    const demo = d1.skills.find((s) => s.id === 'codex:demo-skill');
+    const demo = d1.skills.find((s) => s.name === 'demo-skill');
     assert.ok(demo, 'discovered demo-skill');
-    assert.equal(demo.enabled, true);
+    assert.equal(demo.controllable, false);
 
-    await reg.setEnabled('codex:demo-skill', false);
+    await assert.rejects(reg.setEnabled(demo.id, false), { status: 409 });
     const reg2 = new ExtensionRegistry({ dataDir: dirs.dataDir, codexHome: join(dirs.root, 'codex'), browserEnabled: false });
     await reg2.load();
     const d2 = await reg2.discover();
-    assert.equal(d2.skills.find((s) => s.id === 'codex:demo-skill')?.enabled, false);
+    assert.equal(d2.skills.find((s) => s.id === demo.id)?.desired, null);
   } finally {
     await dirs.cleanup();
   }
@@ -172,8 +172,8 @@ test('v0.20 ShareStore + HTTP: expiry enforcement, strict whitelisted media serv
     assert.ok(Array.isArray(extRes.json.mcpServers));
 
     const togRes = await api('PUT', '/api/extensions/toggle', { id: 'claude:fake-mcp', enabled: false });
-    assert.equal(togRes.status, 200);
-    assert.equal(togRes.json.enabled, false);
+    assert.equal(togRes.status, 409);
+    assert.equal(togRes.json.enabled, undefined);
 
     const docRes = await api('GET', '/api/doctor');
     assert.equal(docRes.status, 200);

@@ -210,6 +210,43 @@ function loginBox(login) {
   return box;
 }
 
+export function cliRecoverySection(section, h) {
+  const slot = el('div', 'set-slot');
+  const render = ({ items }) => {
+    if (!items.length) { slot.replaceChildren(); return; }
+    const sec = section('本机 CLI 版本恢复');
+    for (const { id, name, version, previous, pausedVersion, blocked } of items) {
+      const row = el('div', 'cli-inst');
+      const info = el('div', 'cli-row-text');
+      info.append(el('strong', 'cli-row-title', `${name} · ${version}`));
+      info.append(el('span', 'cli-desc', pausedVersion ? `已暂停 ${pausedVersion}` : blocked || `可退回 ${previous}，切换前将检查文件和模型列表`));
+      row.append(info);
+      if (!blocked || pausedVersion) {
+        const action = pausedVersion ? 'resume' : 'rollback';
+        const label = pausedVersion ? '取消暂停' : '回退并暂停此版本';
+        const btn = el('button', 'btn btn-sm btn-ghost', label);
+        btn.type = 'button';
+        btn.onclick = async () => {
+          const effect = pausedVersion ? `允许后续更新再次选择 ${pausedVersion}。` : `从 ${version} 回退到 ${previous}，仅跳过 ${version}。只影响后续启动，运行中的任务保持原进程。`;
+          if (!await h.confirmAction(`${name} · ${label}？`, effect, '确认')) return;
+          btn.disabled = true;
+          try {
+            render(await call('/api/cli/recovery', { method: 'POST', body: { action, confirm: true, id, version, previous, pausedVersion } }));
+            document.dispatchEvent(new CustomEvent('mb-cli-installed', { detail: id }));
+            h.reloadModels?.();
+            toast(pausedVersion ? '已恢复版本检查' : `已回退到 ${previous}`);
+          } catch (err) { toast(err.message); btn.disabled = false; }
+        };
+        row.append(btn);
+      }
+      sec.append(row);
+    }
+    slot.replaceChildren(sec);
+  };
+  call('/api/cli/recovery').then(render).catch(() => {});
+  return slot;
+}
+
 /** 「可以安装的 AI 服务」: nothing at all when every supported CLI is there. */
 export function cliInstallSection(section, h) {
   const slot = el('div', 'set-slot');
@@ -227,7 +264,7 @@ export function cliInstallSection(section, h) {
       const text = el('div', 'cli-row-text');
       text.append(el('span', 'cli-row-title', `${it.name}${it.host ? ` · ${it.hostName || it.host}` : ''}`));
       const sub = it.state === 'installing' ? it.message || '正在安装…' : it.state === 'error' ? `安装失败：${it.message}`
-        : it.state === 'installed' ? '已安装，已加入 AI 服务' : `${it.host ? '这台电脑' : '本机'}还没有安装 · 用${it.how}安装`;
+        : it.state === 'installed' ? `已安装${it.version ? ' ' + it.version : ''}，请按提示登录` : `${it.host ? '这台电脑' : '本机'}还没有安装 · 用${it.how}安装`;
       text.append(el('span', `cli-desc${it.state === 'error' ? ' is-warn' : ''}`, sub));
       row.append(text);
       if (it.state !== 'installed') {

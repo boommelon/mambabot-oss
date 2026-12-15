@@ -87,8 +87,8 @@ export function onNotifyEvent(payload) {
     } else {
       showSystemNotification(it.title, it.body, { convId: it.convId, tag: it.id });
     }
-    if (inboxOpen) renderInbox();
   }
+  if (inboxOpen) renderInbox();
 }
 
 export function closeNotifyInbox() {
@@ -130,12 +130,15 @@ export function openNotifyInbox(anchorEl = null) {
   renderInbox();
 }
 
+let inboxRequest = 0;
 async function renderInbox() {
+  const request = ++inboxRequest;
   const pop = $('notify-pop');
   if (!pop) return;
   pop.replaceChildren(el('p', 'sheet-muted ni-empty', '读取通知中…'));
   try {
     const { items, unread } = await h.api('/api/notifications?limit=40');
+    if (request !== inboxRequest || !inboxOpen) return;
     unreadCount = unread;
     syncBadge();
     const head = el('div', 'ni-head');

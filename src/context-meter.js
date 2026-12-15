@@ -131,7 +131,7 @@ export function computeContextMeter(conv, optsOrLeaf = {}) {
   const canCompact = canCompactBranch(conv, path, rt, features);
   const modelHint = conv?.settings?.model || null;
 
-  if (features?.context === false) {
+  if (features?.context === false || !Object.hasOwn(CLI_CONTEXT_PROFILES, rt.provider)) {
     const where = opts.machineName ? `「${opts.machineName}」上的 ` : (rt.machine ? `「${rt.machine}」上的 ` : '');
     return buildContextMeter({
       state: 'unsupported', provider: rt.provider, machine: rt.machine, model: modelHint,

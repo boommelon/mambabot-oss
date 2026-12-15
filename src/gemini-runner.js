@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { isSafeTaskTool } from './task-tool-policy.js';
 import { AcpClient } from './acp-client.js';
+import { AcpError } from './acp-errors.js';
+import { acpDiagnosticsFor } from './acp-diagnostics.js';
+import { selectAcpModel } from './acp-service.js';
 import { buildContextMeter, createMeterEmitter, extractGeminiContext } from './context-meter.js';
 import { pathTo } from './store.js';
 import {
@@ -16,18 +20,20 @@ const COMPACT_PROMPT = '请将以上对话历史整理为一份精炼、信息�
 
 /** Replies by Antigravity (or the Gemini CLI); part of RunManager. */
 export class GeminiRunner {
-  constructor(manager) { this.manager = manager; this.name = 'Antigravity'; this.key = 'gemini'; }
+  constructor(manager, adapter = null) {
+    Object.assign(this, { manager, adapter, name: adapter?.name || 'Antigravity', key: adapter?.id || 'gemini' });
+  }
 
   start(conv, message, content, opts = {}) {
     const m = this.manager;
     if (m.shuttingDown) throw new Error('服务正在重启');
     const prompt = acpContent(content);
     const remote = opts.remote || null;
-    message.provider = 'gemini';
+    message.provider = this.key;
     if (opts.account && !remote) message.account = opts.account;
     if (remote) message.machine = remote.host;
     const run = this.newRun({ id: opts.runId || randomUUID(), conv, msg: message, cwd: remote ? remote.cwd : opts.cwd || m.cfg.claudeCwd, remote });
-    run.geminiService = (remote ? remote.service : opts.geminiService) || m.catalog?.gemini || null;
+    run.geminiService = remote ? remote.service : opts.geminiService || m.catalog?.serviceFor?.(this.key) || null;
     this.follow(run, this.execute(run, prompt, opts));
     return run;
   }
@@ -42,10 +48,14 @@ export class GeminiRunner {
   follow(run, work) {
     work.catch((err) => {
       if (run.detached) return;
-      if (VERIFICATION_REQUIRED.test(err.message)) run.geminiService?.noteFailure(err).catch(() => {});
-      if (MODEL_NOT_FOUND.test(err.message) && run.attemptedModelId) run.geminiService?.noteModelNotFound(run.attemptedModelId);
+      if (err instanceof AcpError) run.msg.acpError = err.toJSON();
+      if (err.kind === 'auth' || (!this.adapter && VERIFICATION_REQUIRED.test(err.message))) {
+        Promise.resolve(run.geminiService?.noteFailure(err)).catch(() => {});
+      }
+      if (!this.adapter && MODEL_NOT_FOUND.test(err.message) && run.attemptedModelId) run.geminiService?.noteModelNotFound(run.attemptedModelId);
       if (!run.finished) {
-        run.translator.result = { subtype: 'error', is_error: true, result: err.message };
+        const result = this.adapter && err.kind === 'auth' ? run.geminiService?.availability.message : err.message;
+        run.translator.result = { subtype: 'error', is_error: true, result: result || err.message };
         this.manager.finish(run, 1);
       }
     }).finally(() => { if (!run.detached) run.client?.close(); });
@@ -56,8 +66,9 @@ export class GeminiRunner {
     // On another computer: its `agy`, started through the run host there (remote-runtimes.js).
     const cfg = run.remote ? { ...m.cfg, geminiBin: 'agy', geminiPrefixArgs: [], geminiSpawn: run.remote.spawn, geminiExplain: run.remote.explain } : m.cfg;
     const client = new AcpClient(cfg, {
+      adapter: this.adapter, remoteSpawn: run.remote?.spawn, diagnostics: acpDiagnosticsFor(m.cfg),
       cwd: run.cwd, runId: run.id, ...opts,
-      start: !run.remote && m.localHost && ((bin, args, o) => m.localHost.spawn(bin, args, { ...o, id: run.id, autoAck: false })),
+      start: (this.adapter && cfg.acpSpawn) || (!run.remote && m.localHost && ((bin, args, o) => m.localHost.spawn(bin, args, { ...o, id: run.id, autoAck: false }))),
       onBytes: followOutput(m, run),
       onUpdate: (u) => this.update(run, u),
       onRequest: (method, params, id) => this.requestPermission(run, method, params, id),
@@ -65,7 +76,11 @@ export class GeminiRunner {
     run.client = client;
     run.child = client.child;
     m.watchLink(run);
-    client.child.on('close', (code) => { if (!run.finished) { run.stderr = client.stderr; m.finish(run, code || 1); } });
+    client.child.on('close', (code) => {
+      if (run.finished) return;
+      run.stderr = client.child.transportFailure || '';
+      m.finish(run, code || 1);
+    });
     return client;
   }
 
@@ -78,8 +93,8 @@ export class GeminiRunner {
     // A remote run's MCP servers are reached through its tunnel, whose address its host tells.
     const servers = run.remote ? () => throughTunnel(opts.mcpServers, run.child) : opts.mcpServers || [];
     const client = this.connect(run, { geminiDir, servers, bypass: opts.permissionMode === 'bypassPermissions' });
-    const plan = geminiSessionPlan(run.conv, currentUser?.parentId, run.cwd, run.remote ? null : opts.account || null, run.remote?.host || null);
-    const guide = m.handoff(opts.permissionMode || 'manual', run.cwd, opts.project, 'gemini', run.remote);
+    const plan = geminiSessionPlan(run.conv, currentUser?.parentId, run.cwd, run.remote ? null : opts.account || null, run.remote?.host || null, this.key);
+    const guide = m.handoff(this.adapter ? 'manual' : opts.permissionMode || 'manual', run.cwd, opts.project, this.key, run.remote);
     const session = await client.open({
       resumeSessionId: plan.mode === 'resume' ? plan.sessionId : null,
       systemAppend: guide,
@@ -90,17 +105,24 @@ export class GeminiRunner {
     run.msg.geminiSessionId = session.sessionId;
     run.msg.geminiPersistent = true;
     run.msg.cwd = run.cwd;
-    if (client.resumeFallback) run.msg.resumeFallback = true;
-    run.conv.tips = { ...(run.conv.tips || {}), [`gemini:${session.sessionId}`]: run.msg.id };
+    if (client.resumeFallback) {
+      run.msg.resumeFallback = true;
+      run.translator.pushPart({ type: 'notice', text: 'CLI 无法恢复原会话，已新建会话并接续可见历史。' });
+    }
+    run.conv.tips = { ...(run.conv.tips || {}), [`${this.key}:${session.sessionId}`]: run.msg.id };
 
-    if (opts.model) await this.selectModel(run, session, opts);
-    const mode = resolveGeminiMode(session, opts.permissionMode);
+    if (this.adapter) {
+      run.images = client.info?.agentCapabilities?.promptCapabilities?.image === true;
+      if (!run.images && content.some((c) => c.type === 'image')) throw new Error('当前 CLI 未声明支持图片，请改用文本');
+      run.translator.noteModel(await selectAcpModel(client, session, opts.model));
+    } else if (opts.model) await this.selectModel(run, session, opts);
+    const mode = !this.adapter && resolveGeminiMode(session, opts.permissionMode);
     if (mode) await client.request('session/set_mode', { sessionId: run.sessionId, modeId: mode });
 
     const lead = client.systemAppended ? '' : `${guide}\n\n`;
     const carried = client.resumed ? null : await carryOver(run.conv, currentUser?.parentId, {
-      uploads: m.uploads, header: `${lead}以下是当前分支的可见历史（跨服务切换时作为上下文）：`,
-      to: { provider: 'gemini', account: opts.account || null }, toName: this.name,
+      uploads: this.adapter && !run.images ? null : m.uploads, header: `${lead}以下是当前分支的可见历史（跨服务切换时作为上下文）：`,
+      to: { provider: this.key, account: opts.account || null, machine: run.remote?.host }, toName: this.name,
     });
     if (carried?.part) run.translator.pushPart(carried.part);
     const first = carried ? [...acpContent(carried.blocks), ...content]
@@ -187,7 +209,7 @@ export class GeminiRunner {
 
   snapshot(run) {
     return {
-      client: run.client.state(), sessionId: run.sessionId, queued: run.queued, toolIndex: [...run.toolIndex], autoAllow: [...run.autoAllow],
+      client: run.client.state(), sessionId: run.sessionId, images: run.images, queued: run.queued, toolIndex: [...run.toolIndex], autoAllow: [...run.autoAllow],
       compact: run.compact, attemptedModelId: run.attemptedModelId,
       approvals: [...run.approvals].map(([id, { index, options, autoKey, requestId }]) => ({ id, index, options, autoKey, requestId })),
     };
@@ -199,6 +221,8 @@ export class GeminiRunner {
       compact: state.compact, attemptedModelId: state.attemptedModelId, geminiService: service,
     });
     const client = this.connect(run, { child });
+    client.sessionId = run.sessionId;
+    run.images = state.images;
     for (const { id, ...a } of state.approvals) this.hold(run, id, a, (result) => client.answer(a.requestId, result));
     this.follow(run, this.turns(run, client.rejoin(state.client)));
   }
@@ -222,8 +246,8 @@ export class GeminiRunner {
     const text = `${run.msg.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n')}\n${extraText}`;
     // Antigravity reports a blocked account as message text, but the model can also just talk about
     // verification (e.g. a site's captcha). Only the fixed no-tool probe can tell the two apart.
-    if (VERIFICATION_REQUIRED.test(text) && await this.accountBlocked(run)) throw new Error(VERIFICATION_ERROR);
-    if (result.stopReason !== 'end_turn' && !run.stopRequested) throw new Error(`Antigravity 本轮未完成：${result.stopReason}`);
+    if (!this.adapter && VERIFICATION_REQUIRED.test(text) && await this.accountBlocked(run)) throw new Error(VERIFICATION_ERROR);
+    if (result?.stopReason !== 'end_turn' && !run.stopRequested) throw new Error(`${this.name} 本轮未完成，请检查连接或模型限制`);
   }
 
   async accountBlocked(run) {
@@ -242,7 +266,7 @@ export class GeminiRunner {
       run.compact.summary += text;
       return;
     }
-    if (u.sessionUpdate === 'usage_update' && Number.isFinite(u.size) && u.size > 0) {
+    if (!this.adapter && u.sessionUpdate === 'usage_update' && Number.isFinite(u.size) && u.size > 0) {
       const totalTokens = Math.round(Number(u.used) || 0);
       const maxTokens = Math.round(Number(u.size));
       run.msg.geminiContext = { totalTokens, maxTokens };
@@ -290,7 +314,9 @@ export class GeminiRunner {
     const call = params.toolCall || {};
     const norm = normalizeAcpTool(call);
     const autoKey = norm.name || call.kind || call.title || 'tool';
-    if (allowOpt && run.autoAllow.has(autoKey)) {
+    const safeTask = this.key === 'gemini' && (!call.kind || call.kind === 'other')
+      && !call.rawInput?.command && !call.rawInput?.CommandLine && isSafeTaskTool(norm.name);
+    if (allowOpt && (safeTask || run.autoAllow.has(autoKey))) {
       return { outcome: { outcome: 'selected', optionId: allowOpt.optionId } };
     }
     return new Promise((resolve) => {
@@ -333,7 +359,9 @@ export class GeminiRunner {
 
   followup(run, entry, content) {
     if (run.finished || run.stopRequested || run.terminated || run.steering) return false;
-    run.queued.push({ entry, prompt: acpContent(content) });
+    const prompt = acpContent(content);
+    if (this.adapter && !run.images && prompt.some((c) => c.type === 'image')) return false;
+    run.queued.push({ entry, prompt });
     run.msg.queued = [...(run.msg.queued || []), entry];
     this.manager.emit(run, { type: 'meta', queued: run.msg.queued });
     return true;

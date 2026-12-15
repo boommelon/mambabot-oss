@@ -78,11 +78,11 @@
     <td><sub><b>共享记忆</b>：偏好、项目决策、经验教训存成卡片，Claude、Codex、Gemini 共用。</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/desktop-tasks.png" alt="定时任务：每天 8 点的早报、每 6 小时巡检服务器、每周一的周报草稿"></td>
+    <td><img src="docs/screenshots/desktop-workspaces.png" alt="定时任务：全局日报、行业研报、每周整理拍摄素材和已暂停的归档任务"></td>
     <td><img src="docs/screenshots/desktop-center.png" alt="工作台：待办清单、共享记忆、定时任务、设备监控"></td>
   </tr>
   <tr>
-    <td><sub><b>定时任务</b>：cron 定时让 AI 干活，每个任务单独选服务和模型。</sub></td>
+    <td><sub><b>定时任务</b>：每个任务可选全局或项目工作空间，独立指定服务和模型。</sub></td>
     <td><sub><b>工作台</b>：待办、记忆、定时任务和设备监控都在这一页；设置在侧栏左下角。</sub></td>
   </tr>
 </table>
@@ -210,6 +210,14 @@
   <img src="docs/screenshots/mobile-login.png" alt="登录页：粘贴登录密钥" width="24%">
 </p>
 <p align="center"><sub>对话 · 授权卡片 · 侧边栏 · 斜杠指令 ／ 工作台 · 设置 · 深色模式 · 登录</sub></p>
+
+<details>
+<summary><b>手机上按工作空间管理定时任务</b></summary>
+
+<img src="docs/screenshots/mobile-workspaces.png" alt="在定时任务中按全局或单个工作空间筛选" width="300">
+
+选择「全部任务」查看所有安排，选「仅全局」查看没有绑定项目的任务。打开任务详情，点「编辑 → 任务归属」可更换项目，也能直接新建工作空间。
+</details>
 
 <details>
 <summary><b>手机上怎么用最顺手</b></summary>
@@ -359,6 +367,9 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 
 更多玩法：
 
+- **工作空间定时任务**：侧栏「项目 → … → 工作空间定时任务」只看这个项目。新建时「任务归属」也能直接新建工作空间。选「全局」使用默认目录；选项目会关联项目目录、指令和记忆。换归属后的下一次执行会开新对话，旧对话保留。删除项目前先转移或删除关联任务。待办详情可直接转为定时任务，保存前不会自动执行。
+- **定时任务接口**：`GET /api/tasks` 列出全部；用 `?projectId=global` 或 `?projectId=<id>` 筛选。MCP 的 `list_scheduled_tasks` 同时返回 `projects`、`currentProjectId` 和 `timezone`。新建或更新时传 `projectId`；`null` 代表全局，省略时新建默认全局，更新保持原归属。
+- **扩展与服务**：在「设置 → AI 服务与记忆」按项目检查本机 Codex MCP、预览支持的 Claude 工具配置或导入纯文本技能包。远端调用记录不代表当前可用。Qwen Code、Kimi、CodeBuddy 和 Qoder 需显式启用，见 [ACP 适配与验证范围](docs/acp-adapters.md)。
 - **接入 ChatGPT / Codex 订阅**：在服务器上 `CODEX_HOME=~/.config/mambabot-codex codex login` 登录（`codex` 在 PATH 里就不用填 `AW_CODEX_BIN`），重启后模型菜单里就能选“Codex · ChatGPT”。之后 Codex 的版本由 MambaBot 自动更新。
 - **接入 Antigravity / Gemini**：按 [docs/gemini.md](docs/gemini.md) 登录并填写 `~/.config/assistant-web/gemini.env`，重启后选“Antigravity · Google AI”。
 - **多个 Claude 账号**：见[配置](#配置)里的“多个 Claude 账号”。

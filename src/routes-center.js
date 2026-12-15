@@ -86,7 +86,7 @@ export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, linkS
   function tasksForDate(date) {
     if (!scheduler) return [];
     return scheduler.list().filter((t) => t.enabled && t.nextRunAt && localDate(new Date(t.nextRunAt)) === date).map((t) => ({
-      id: t.id, name: t.name, nextRunAt: t.nextRunAt, scheduleText: t.scheduleText, lastStatus: t.lastStatus,
+      id: t.id, name: t.name, projectId: t.projectId || null, nextRunAt: t.nextRunAt, scheduleText: t.scheduleText, lastStatus: t.lastStatus,
     }));
   }
 

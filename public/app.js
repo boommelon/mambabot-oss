@@ -56,6 +56,7 @@ import {
   CHANGE_TOOLS, PATH_TOOLS, buildDiffNode, buildToolOutputNode, extractDiff,
   isHelpTool, isQuietTool, isShellTool, toolLabel,
 } from './tool-view.js';
+import { appendExtensionEvents } from './extension-source.js';
 import { closeNotifyInbox, initNotifyInbox, onNotifyEvent, openNotifyInbox } from './notify-ui.js';
 import { closeChatFind, handleMentionKey, initPalette, openChatFind } from './palette.js';
 import { closePops, handleMenuBackKey, initPopoverUi, openMenu, openPop, positionPop, toast } from './popover-ui.js';
@@ -312,8 +313,10 @@ function openModelPop(anchor = ui.modelBtn) {
 const LOCAL_HINT = () => `目录留空时新建 ${state.defaultDir ? `${state.defaultDir}/projects/` : 'projects/'}<名称>；也可以填服务器上已有目录的绝对路径。项目里的对话都在这个目录中运行，共用其中的文件、CLAUDE.md 和记忆。`;
 // The folder chosen in the remote picker (new project on one of the owner's computers).
 let pickedDir = '';
+let onProjectCreated = null;
 
-function newProject() {
+function newProject(onCreated = null) {
+  onProjectCreated = onCreated;
   ui.projectName.value = '';
   ui.projectDir.value = '';
   setError(ui.projectError, '');
@@ -360,13 +363,18 @@ async function createProject() {
     if (!body.remoteDir) { setError(ui.projectError, '请选择或填写这台电脑上的文件夹'); return; }
   }
   const submit = ui.projectForm.querySelector('[type="submit"]');
+  const onCreated = onProjectCreated;
   submit.disabled = true;
   try {
     const { project } = await api('/api/projects', { method: 'POST', body });
-    ui.projectDialog.close();
+    const stillOpen = ui.projectDialog.open && onCreated === onProjectCreated;
+    if (stillOpen) ui.projectDialog.close();
     state.openProjects.add(project.id);
     saveOpenProjects();
-    newChat(project.id);
+    if (stillOpen) {
+      if (onCreated) onCreated(project);
+      else newChat(project.id);
+    }
     await refreshList();
     toast(`已创建项目“${project.name}”`);
   } catch (err) {
@@ -535,7 +543,6 @@ async function openConversation(id, { around = null } = {}) {
     state.run = conversation.run ? { id: conversation.run.id, messageId: conversation.run.messageId } : null;
     history.replaceState(null, '', `#${id}`);
     rememberConversation(() => state.conv);
-    chatActions.markCurrentRead(id);
     if (!$('term-panel').hidden) loadCommandIndex().catch((err) => { if (err.name !== 'AbortError' && err.status !== 401) toast(err.message); });
     if (conversation.projectId && !state.openProjects.has(conversation.projectId)) {
       state.openProjects.add(conversation.projectId);
@@ -562,6 +569,7 @@ async function openConversation(id, { around = null } = {}) {
     state.loading = false;
     const rendering = performance.now();
     render(!around);
+    chatActions.markCurrentRead();
     renderList();
     updateModelChrome();
     chatActions.syncMeter();
@@ -596,7 +604,7 @@ async function switchBranch(messageId, dir) {
     if (!request.current()) return;
     if (err.status !== 401) toast(err.message);
   } finally {
-    if (request.current()) { state.loading = false; render(true); }
+    if (request.current()) { state.loading = false; render(true); chatActions.markCurrentRead(); }
   }
 }
 
@@ -658,6 +666,7 @@ async function reloadCurrent() {
     if (err.status !== 401) showBanner(err.message, 'error');
   }
   render();
+  if (state.stick) chatActions.markCurrentRead();
   refreshList();
 }
 
@@ -1471,6 +1480,7 @@ function activityBlock(tools, running, messageId) {
   if (built) return;
   built = true;
   const ul = el('ul', 'tool-list');
+  appendExtensionEvents(ul, tools);
   for (const t of tools) {
     const li = el('li', `tool-li tool-${t.state}`);
     const row = el('div', 'tool-row');
@@ -1573,6 +1583,8 @@ function renderStatus(msg) {
       p.append(thinkingDots(), el('span', 'sr-only', '正在思考'));
       break;
     case 'stopping': p.textContent = '正在停止…'; break;
+    case 'switching': p.textContent = '正在换用 AI 服务…'; break;
+    case 'transferred': p.textContent = '已换用其他 AI 服务继续'; break;
     case 'stopped': p.textContent = '已停止生成'; break;
     case 'error': {
       p.setAttribute('role', 'alert');
@@ -1978,6 +1990,8 @@ const askAiPrompt = (text) => {
   send();
 };
 const settingsHooks = {
+  confirmAction: confirmDialog,
+  currentProject, currentRuntime: () => runtimeInfo(currentRuntime()), projects: () => state.projects,
   api, toast, getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog, askAi: askAiPrompt, openMemory,
   reloadModels: loadModels,
   openModelPop: () => { document.getElementById('settings-dialog')?.close(); openModelPop(); },
@@ -1988,7 +2002,7 @@ const settingsHooks = {
   rerender: () => { imageNodes.clear(); render(); },
 };
 initUsage({
-  api, toast,
+  api, toast, confirm: confirmDialog,
   runtimes: () => state.runtimes,
   defaultRuntime: () => state.defaultRuntime,
   openStatus, openSettings,
@@ -2004,7 +2018,7 @@ initCenter({
   prefs: () => state.prefs || {},
   openConversation: (cid) => openConversation(cid),
   runTodoWithAi: (todo) => { newChat(todo.projectId || null); setComposer(`请帮我完成这条待办（id: ${todo.id}）：\n${todo.text}${todo.note ? `\n补充说明：${todo.note}` : ''}`); send(); },
-  todoToTask: (todo) => { openTasks(); toast(`请在新任务中粘贴：${todo.text.slice(0, 30)}`); },
+  currentProject, projects: () => state.projects,
 });
 initProjectSettings({ api, toast, findProject: (pid) => state.projects.find((p) => p.id === pid) || null });
 initGitPanel({
@@ -2032,7 +2046,7 @@ initTerminal({ api, toast, claudeCommands, loadCommandIndex,
   }, closeOthers: () => { closeBrowser({ focus: false }); closeFiles({ focus: false }); closeSide({ focus: false }); } });
 initSidebar({
   state, api, toast, showBanner, updateChrome, store, openMenu, askName, confirmDialog, newChat, openFiles, newProject,
-  openConversation, convMenu, render, openProjectSettings, openGitPanel, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
+  openConversation, convMenu, render, openProjectSettings, openGitPanel, openTasks, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
 });
 initSide({
   api, toast, announce, bring: bringBtw,
@@ -2051,7 +2065,8 @@ initUiPrefs({
   askAi: askAiPrompt,
   onBehaviorEvent: setBehaviorInsights,
   onVersionEvent: setVersionState, onMemoryEvent: () => { refreshMemoryIfOpen(); refreshCenter(); },
-  onNotifyEvent, onConvEvent: chatActions.onConvEvent, onTasksEvent,
+  onNotifyEvent, onConvEvent: chatActions.onConvEvent,
+  onTasksEvent: () => { onTasksEvent(); onDailyEvent(); },
   onTodosEvent: () => { onTodosEvent(); refreshCenter(); }, onDailyEvent: () => { onDailyEvent(); refreshCenter(); },
 });
 setFactsProvider(() => {
@@ -2119,7 +2134,8 @@ onLifecycleChange(rerenderEmpty);
 onBehaviorInsightsChange(rerenderEmpty);
 installCodeCopyHandler(toast);
 initExtras({
-  api, toast, openMenu, newChat: () => newChat(currentProject()?.id || null), openModelPop, openBrowser, openFiles, openTerminal, openGitPanel, openSide, pickFiles, setComposer, sendCommand,
+  newProject,
+  api, toast, openMenu, currentProject, newChat: (id = currentProject()?.id || null) => newChat(id), openModelPop, openBrowser, openFiles, openTerminal, openGitPanel, openSide, pickFiles, setComposer, sendCommand,
   askAi: askAiPrompt, openMemory, forkCurrent: () => chatActions.forkConversation(), openChatFind,
   projects: () => state.projects,
   input: () => ui.input,
@@ -2264,6 +2280,7 @@ document.addEventListener('click', (e) => {
 initImageViewer();
 ui.projChip.addEventListener('click', () => openFiles());
 ui.projectForm.addEventListener('submit', (e) => { e.preventDefault(); createProject(); });
+ui.projectDialog.addEventListener('close', () => { if (!ui.projectDialog.open) onProjectCreated = null; });
 ui.projectLoc.addEventListener('change', projectLocation);
 $('project-cancel').addEventListener('click', () => ui.projectDialog.close());
 ui.scroller.addEventListener('scroll', () => {
@@ -2354,6 +2371,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && !ui.app.hidden) {
     refreshList();
     if (state.conv && isLive() && !state.es) reloadCurrent();
+    else if (state.stick) chatActions.markCurrentRead();
   }
 });
 

@@ -10,7 +10,7 @@ import { conversationSummary } from './conversation-view.js';
 import { searchInConversation } from './search.js';
 import { HttpError, readBody, sendJson } from './http.js';
 
-export function createChatExtraRoutes({ store, runs, projects, shares, side, events }) {
+export function createChatExtraRoutes({ store, runs, projects, shares, side, events, notifications }) {
   const emitConv = (action, conv) => {
     if (!events || !conv) return;
     events.emit('conv', { action, conversation: conversationSummary(conv, runs) });
@@ -125,12 +125,21 @@ export function createChatExtraRoutes({ store, runs, projects, shares, side, eve
     return sendJson(res, 200, { query: q, hits });
   }
 
-  async function markRead(res, conv) {
+  async function markRead(res, conv, { replyIds } = {}) {
+    if (replyIds !== undefined && (!Array.isArray(replyIds) || replyIds.length > 100)) throw new HttpError(400, '已读消息范围无效');
+    const seen = replyIds && new Set(replyIds);
+    const replies = (conv.messages || []).filter((m) => m.role === 'assistant' && m.finishedAt && (!seen || seen.has(m.id)));
+    const through = replies.reduce((ts, m) => m.finishedAt > ts ? m.finishedAt : ts, '');
+    // Older clients send {}. Capture the watermark now, never after an async save.
     const now = new Date().toISOString();
-    conv.lastReadAt = now;
-    await store.saveNow(conv);
-    emitConv('upsert', conv);
-    return sendJson(res, 200, { ok: true, lastReadAt: now });
+    const watermark = seen ? through : conv.lastReplyAt || now;
+    const legacyThrough = !seen || (through && through === conv.lastReplyAt) ? now : through;
+    const read = notifications?.markRepliesRead(conv.id, new Set(replies.map((m) => m.id)), legacyThrough);
+    const changed = watermark > (conv.lastReadAt || '');
+    if (changed) conv.lastReadAt = watermark;
+    await Promise.all([read, changed && store.saveNow(conv)]);
+    if (changed) emitConv('upsert', conv);
+    return sendJson(res, 200, { ok: true, lastReadAt: conv.lastReadAt || null });
   }
 
   async function orderPinned(req, res) {

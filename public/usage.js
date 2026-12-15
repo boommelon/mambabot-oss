@@ -43,6 +43,7 @@ const state = {
   seq: 0,
   ctrl: null,
   cache: new Map(), // runtimeId -> { at, data }
+  reads: new Map(),
 };
 const listeners = new Set();
 
@@ -71,8 +72,10 @@ export function prefetchGlances(ids) {
   if (!due.length) return null;
   prefetching = (async () => {
     for (const id of due) {
+      const version = state.reads.get(id) || 0;
       try {
         const data = await h.api(`/api/account?runtime=${encodeURIComponent(id)}`);
+        if (version !== (state.reads.get(id) || 0)) continue;
         state.cache.set(id, { at: Date.now(), data });
         notify();
       } catch { /* that service has no usage to show now */ }
@@ -114,17 +117,84 @@ function pillDotLevel(r) {
   return cached ? 'ok' : 'unknown';
 }
 
+const resetOutcomes = {
+  reset: '已使用 1 次重置卡，正在刷新额度',
+  nothingToReset: '当前没有可重置的额度窗口，未消耗重置卡',
+  noCredit: '当前没有可用重置卡',
+  alreadyRedeemed: '这次重置已处理，请核对最新额度',
+  accountChanged: '登录账号已变化，未提交重置',
+  changed: '重置卡或余额已变化，未提交重置',
+  busy: '该账号正在核对重置结果，请勿重复提交',
+  uncertain: '尚未确认重置结果，请先核对额度与剩余次数',
+};
+const pendingCredits = new Set();
+
+async function redeem(data, card, button) {
+  const { runtime, account, machineName } = data;
+  if (pendingCredits.has(card.ref) || state.runtime !== runtime || state.data !== data) return;
+  pendingCredits.add(card.ref);
+  button.disabled = true;
+  try {
+    const target = [machineName || '服务器', account.email, account.plan].filter(Boolean).join(' · ');
+    const prompt = `${target}。使用「${card.label}」。范围：${card.scope}。成功将消耗 1 次，无法撤销。`;
+    if (!await h.confirm('确认使用额度重置卡？', prompt, '消耗 1 次并重置', true)) return;
+    if (state.runtime !== runtime || state.data !== data || !button.isConnected) return;
+    try {
+      const { outcome } = await h.api('/api/account/reset-credit', { method: 'POST', body: {
+        runtime, confirm: true, email: account.email, ref: card.ref, left: data.usage.resets.left,
+      } });
+      h.toast(resetOutcomes[outcome] || resetOutcomes.uncertain);
+    } catch { h.toast(resetOutcomes.uncertain); }
+    state.reads.set(runtime, (state.reads.get(runtime) || 0) + 1);
+    state.cache.delete(runtime);
+    notify();
+    if (state.runtime === runtime && mounted?.isConnected) await loadUsage(true, runtime);
+  } finally {
+    pendingCredits.delete(card.ref);
+    if (button.isConnected) button.disabled = false;
+    else if (state.runtime === runtime) renderUsage();
+  }
+}
+
+function codexCards(data) {
+  const r = data.usage?.resets;
+  const box = el('div', 'us-extra-box');
+  if (r?.state !== 'reported') {
+    box.append(el('p', 'sheet-muted', r?.state === 'failed' ? '额度重置卡查询失败，请刷新重试。' : '当前 Codex 未提供重置卡信息。'));
+    return box;
+  }
+  const head = el('div', 'us-extra-head');
+  head.append(el('strong', '', '额度重置卡'), el('span', 'us-extra-count', `剩 ${r.left} 次`));
+  box.append(head);
+  const statusText = { expired: '已过期', paused: '已暂停', redeemed: '已使用', redeeming: '正在使用', unsupported: '此类型暂不支持', unknown: '状态未知' };
+  for (const card of r.cards) {
+    const expired = card.endsAt && Date.parse(card.endsAt) <= Date.now();
+    const status = expired ? 'expired' : card.status;
+    const statusLabel = statusText[status] || '持有可用卡，实际可重置窗口以 Codex 确认为准';
+    const expiry = card.endsAt ? new Date(card.endsAt).toLocaleString('zh-CN', { timeZoneName: 'short' }) + ' 前有效' : '';
+    box.append(el('p', 'us-reset-line', [card.label, card.scope, statusLabel, expiry].filter(Boolean).join(' · ')));
+    if (!card.ref || status !== 'available' || !data.account?.email || !runtimeOf(data.runtime)) continue;
+    const btn = el('button', 'btn btn-ghost btn-sm', '使用重置卡');
+    btn.type = 'button';
+    btn.disabled = state.loading || pendingCredits.has(card.ref);
+    btn.addEventListener('click', () => redeem(data, card, btn));
+    box.append(btn);
+  }
+  if (r.left > r.cards.length) box.append(el('p', 'sheet-muted', '部分重置卡未提供明细，无法在此选择使用。'));
+  return box;
+}
+
 function resetCardsBlock(r) {
   const box = el('div', 'us-extra-box');
   if (!r) {
-    box.append(el('p', 'sheet-muted', '额度重置卡：当前账号未返回重置卡信息（无可用重置卡或未开通）。'));
+    box.append(el('p', 'sheet-muted', '当前 Claude Code 未提供重置卡信息。'));
     return box;
   }
   const lines = [];
   for (const g of r.grants || []) {
     const name = g.label || `${RESET_KIND[g.type] || g.type || ''}重置卡`;
     const left = g.left === null ? '' : `剩 ${g.left}${g.total !== null ? `/${g.total}` : ''} 次`;
-    const st = g.paused ? '暂停中' : g.left === 0 ? '已用完' : g.usableNow ? '现在可用' : '到达限额后可用';
+    const st = Date.parse(g.endsAt) <= Date.now() ? '已过期' : g.paused ? '暂停中' : g.left === 0 ? '已用完' : g.usableNow ? '现在可用' : '到达限额后可用';
     lines.push([name, [left, st, g.endsAt && `${when(g.endsAt)} 前有效`].filter(Boolean).join(' · ')]);
   }
   if (r.session) {
@@ -135,9 +205,9 @@ function resetCardsBlock(r) {
   head.append(el('strong', '', '额度重置卡'), el('span', 'us-extra-count', r.grants?.length ? `共剩 ${r.left} 次` : (lines.length ? '' : '暂无')));
   box.append(head);
   for (const [name, text] of lines) box.append(el('p', 'us-reset-line', `${name}：${text}`));
-  if (r.left > 0 || r.session?.available) {
+  if (r.grants?.some((g) => g.left > 0 && !g.paused && !(Date.parse(g.endsAt) <= Date.now())) || r.session?.available) {
     const cmdRow = el('div', 'us-cmd-row');
-    cmdRow.append(el('span', 'sheet-muted', '在 Claude Code 终端输入 '), el('code', '', '/limit-reset'), el('span', 'sheet-muted', ' 即可使用'));
+    cmdRow.append(el('span', 'sheet-muted', '在目标账号的 Claude Code 终端输入 '), el('code', '', '/limit-reset'), el('span', 'sheet-muted', ' 查看使用条件'));
     const cp = el('button', 'link-btn', '复制命令');
     cp.type = 'button';
     cp.addEventListener('click', () => {
@@ -153,6 +223,7 @@ async function loadUsage(force, targetRuntime = state.runtime) {
   const rt = targetRuntime || h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
   state.runtime = rt;
   const my = ++state.seq;
+  state.reads.set(rt, (state.reads.get(rt) || 0) + 1);
   state.ctrl?.abort();
   const ctrl = new AbortController();
   state.ctrl = ctrl;
@@ -164,9 +235,9 @@ async function loadUsage(force, targetRuntime = state.runtime) {
   try {
     const qs = `?runtime=${encodeURIComponent(rt)}${force ? '&refresh=1' : ''}`;
     const data = await h.api(`/api/account${qs}`, { signal: ctrl.signal });
+    if (my !== state.seq) return;
     state.cache.set(rt, { at: Date.now(), data });
     notify();
-    if (my !== state.seq) return;
     state.data = data;
   } catch (err) {
     if (err.name === 'AbortError' || my !== state.seq || err.status === 401) return;
@@ -299,14 +370,18 @@ function renderUsage() {
     if (data.provider === 'gemini') {
       extra.append(el('p', 'sheet-muted', '额度来自当前 Google AI（Antigravity）套餐，查询配额不调用模型、不消耗额度。'));
     } else if (data.provider === 'codex') {
-      extra.append(el('p', 'sheet-muted', '额度来自当前 ChatGPT 账号；此处仅只读查询，不会修改订阅或开启独立计费。'));
-    } else {
+      extra.append(el('p', 'sheet-muted', '查询 ChatGPT 额度不消耗重置卡。使用前需确认账号和重置范围。'));
+    } else if (data.provider === 'claude') {
       extra.append(el('p', 'sheet-muted', xu.enabled
         ? `额外用量：已开启${xu.utilization !== null ? `，已用 ${xu.utilization}%` : ''}`
         : '额外用量：未开启（达到限额后会暂停等待重置，不会额外扣费）'));
-      extra.append(resetCardsBlock(data.usage.resets));
     }
     panel.append(extra);
+  }
+  if (data && !error) {
+    if (data.provider === 'codex') panel.append(codexCards(data));
+    else if (data.provider === 'claude') panel.append(resetCardsBlock(data.usage?.resets));
+    else panel.append(el('p', 'sheet-muted', '当前 CLI 不支持查询重置卡，自动恢复时间不代表重置卡。'));
   }
   body.append(panel);
 

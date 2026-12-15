@@ -3,6 +3,7 @@ import { icon } from './icons.js';
 import { el } from './dom.js';
 import { createDrillStack, drillGroup, drillRow } from './drilldown.js';
 import { STATUS_TEXT, buildTaskDetail, buildTaskForm, whenInZone } from './task-form.js';
+import { ALL_TASKS, scopeName, scopeSelect, zoneLabel } from './task-scope.js';
 
 export { whenInZone };
 
@@ -11,7 +12,9 @@ const $ = (id) => document.getElementById(id);
 let h = null;
 let stack = null;
 const tasks = { list: [], timezone: '', error: '', poll: null, loaded: false };
-const zoneLabel = () => ({ 'Asia/Shanghai': '北京时间', 'Asia/Chongqing': '北京时间', 'Asia/Hong_Kong': '香港时间' }[tasks.timezone] || tasks.timezone || '服务器时区');
+let scope = ALL_TASKS;
+let generation = 0;
+const taskHooks = () => ({ ...h, projects: () => tasks.projects || h.projects?.() || [] });
 
 export function initTasks(hooks) {
   h = hooks;
@@ -24,6 +27,7 @@ export function initTasks(hooks) {
     dialog: dlg,
   });
   dlg.addEventListener('close', () => {
+    generation++;
     stopTasksPoll();
     stack?.reset(null);
   });
@@ -35,12 +39,16 @@ export function stopTasksPoll() {
 }
 
 export function onTasksEvent() {
-  if ($('tasks-dialog')?.open && stack?.depth() <= 1) loadTasks();
+  if ($('tasks-dialog')?.open) loadTasks();
 }
 
-export function openTasks() {
+export function openTasks({ projectId, todo, taskId } = {}) {
   const dlg = $('tasks-dialog');
   if (!dlg) return;
+  scope = projectId === undefined ? h.currentProject?.()?.id || ALL_TASKS : projectId || '';
+  tasks.loaded = false;
+  tasks.error = '';
+  tasks.pending = todo || taskId ? { todo, taskId } : null;
   if (!dlg.open) dlg.showModal();
   stack?.reset(rootFrame());
   loadTasks();
@@ -49,17 +57,27 @@ export function openTasks() {
 }
 
 async function loadTasks() {
+  const seq = ++generation;
   try {
     const data = await h.api('/api/tasks');
+    if (seq !== generation) return;
     tasks.list = data.tasks;
+    tasks.projects = data.projects;
     tasks.timezone = data.timezone;
     tasks.error = '';
     tasks.loaded = true;
   } catch (err) {
-    if (err.status === 401) return;
+    if (seq !== generation || err.status === 401) return;
     tasks.error = err.message;
   }
-  if ($('tasks-dialog')?.open && stack?.depth() <= 1) stack.rerender();
+  if (!$('tasks-dialog')?.open || !stack) return;
+  if (stack.depth() <= 1 || stack.top()?.id.startsWith('task:')) stack.rerender();
+  if (tasks.pending && tasks.loaded && stack.depth() === 1) {
+    const { todo, taskId } = tasks.pending;
+    tasks.pending = null;
+    if (todo) openTaskForm(null, todo);
+    else openTaskDetail(taskId);
+  }
 }
 
 async function taskAction(fn, okText, popAfter = false) {
@@ -83,7 +101,7 @@ function openTaskDetail(taskId) {
       const t = tasks.list.find((x) => x.id === taskId);
       if (!t) return el('p', 'sheet-muted', '这条定时任务已不存在。');
       return buildTaskDetail(t, {
-        h,
+        h: taskHooks(),
         timezone: tasks.timezone,
         onCloseDialog: () => $('tasks-dialog'),
         onEdit: (item) => openTaskForm(item),
@@ -98,19 +116,22 @@ function openTaskDetail(taskId) {
   });
 }
 
-function openTaskForm(editing = null) {
+function openTaskForm(editing = null, todo = null) {
   stack?.push({
     id: editing ? `task-edit:${editing.id}` : 'task-new',
     title: editing ? '编辑定时任务' : '新建定时任务',
     backLabel: editing ? '任务详情' : '定时任务',
     render: () => buildTaskForm(editing, {
-      h,
+      h: taskHooks(), todo,
+      defaultProject: scope === ALL_TASKS ? null : scope || null,
       timezone: tasks.timezone,
       onCancel: () => stack?.pop(),
       onSaved: (data) => {
         if (data?.tasks) tasks.list = data.tasks;
+        if (data?.projects) tasks.projects = data.projects;
+        const saved = editing ? tasks.list.find((t) => t.id === editing.id) : data?.task;
+        if (saved && scope !== ALL_TASKS) scope = saved.projectId || '';
         stack?.pop();
-        stack?.rerender();
       },
     }),
   });
@@ -123,9 +144,10 @@ function rootFrame() {
     render: () => {
       const wrap = el('div', 'dd-view');
       const bar = el('div', 'tasks-bar');
-      bar.append(el('span', 'sheet-muted', `服务器时间 · ${zoneLabel()}`));
+      bar.append(el('span', 'sheet-muted', `服务器时间 · ${zoneLabel(tasks.timezone)}`));
       const addBtn = el('button', 'btn btn-primary btn-sm');
       addBtn.type = 'button';
+      addBtn.disabled = !tasks.loaded;
       addBtn.append(icon('plus', 15), el('span', '', '新建任务'));
       addBtn.addEventListener('click', () => openTaskForm(null));
       bar.append(addBtn);
@@ -136,14 +158,24 @@ function rootFrame() {
         if (!tasks.error) wrap.append(el('p', 'sheet-muted', '正在读取…'));
         return wrap;
       }
-      if (!tasks.list.length) {
+      const projects = taskHooks().projects();
+      const picker = scopeSelect(projects, scope, { filter: true });
+      picker.id = 'task-scope';
+      picker.addEventListener('change', () => {
+        scope = picker.value;
+        stack.rerender();
+        $('task-scope')?.focus({ preventScroll: true });
+      });
+      wrap.append(picker);
+      const visible = tasks.list.filter((t) => scope === ALL_TASKS || (t.projectId || '') === scope);
+      if (!visible.length) {
         const empty = el('div', 'tasks-empty');
         empty.append(el('p', 'sheet-h', '还没有定时任务'), el('p', 'sheet-muted', '可点击右上角新建，或直接对助理说“每天早上 9 点帮我……”。'));
         wrap.append(empty);
         return wrap;
       }
 
-      const rows = tasks.list.map((t) => {
+      const rows = visible.map((t) => {
         const sw = el('button', 'switch');
         sw.type = 'button';
         sw.setAttribute('role', 'switch');
@@ -154,7 +186,7 @@ function rootFrame() {
           taskAction(() => h.api(`/api/tasks/${t.id}`, { method: 'PATCH', body: { enabled: !t.enabled } }), t.enabled ? '已停用' : '已启用');
         });
 
-        const subBits = [t.scheduleText];
+        const subBits = [scopeName(t.projectId, projects), t.scheduleKind === 'once' ? '单次' : t.scheduleText];
         if (t.enabled && t.nextRunAt) subBits.push(`下次 ${whenInZone(t.nextRunAt, tasks.timezone)}`);
         else if (!t.enabled) subBits.push('已停用');
         if (t.lastRunAt) subBits.push(`上次${STATUS_TEXT[t.lastStatus || 'done'] || t.lastStatus}`);
@@ -171,7 +203,7 @@ function rootFrame() {
         });
       });
 
-      wrap.append(drillGroup(`共 ${tasks.list.length} 个任务`, rows));
+      wrap.append(drillGroup(`共 ${visible.length} 个任务`, rows));
       return wrap;
     },
   };

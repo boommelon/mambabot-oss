@@ -108,7 +108,7 @@ export class ModelCatalog {
     if (key === 'gemini' || key.startsWith('gemini:')) {
       return this.geminiOf?.(key.startsWith('gemini:') ? key.slice(7) : null) || this.gemini;
     }
-    return this[key] || null;
+    return this.external?.get(key) || (key === 'codex' ? this.codex : null);
   }
 
   /** `provider` is a service, `gemini:<dir>`, or `service@host` for one on the owner's other computers. */
@@ -132,7 +132,7 @@ export class ModelCatalog {
   /** The configured service whose list has this model (Claude first), or null. */
   providerOf(model) {
     if (!model) return null;
-    return ['claude', 'codex', 'gemini'].find((p) => Boolean(this.find(model, p))) || null;
+    return ['claude', 'codex', 'gemini', ...(this.external?.keys() || [])].find((p) => Boolean(this.find(model, p))) || null;
   }
 
   publicList(provider = this.provider()) {

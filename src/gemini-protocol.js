@@ -249,9 +249,9 @@ export async function ensureShadowHome(geminiDir, box = '.agy-home') {
   return { home, xdgConfig, xdgCache };
 }
 
-export function geminiSessionPlan(conv, parentId, cwd = null, account = null, machine = null) {
+export function geminiSessionPlan(conv, parentId, cwd = null, account = null, machine = null, provider = 'gemini') {
   const prior = pathTo(conv, parentId).filter((m) => m.role === 'assistant').at(-1);
-  if (prior?.provider !== 'gemini' || !prior.geminiPersistent || !prior.geminiSessionId) return { mode: 'new' };
+  if (prior?.provider !== provider || !prior.geminiPersistent || !prior.geminiSessionId) return { mode: 'new' };
   // Never resume a session whose last turn was stopped/errored before completing: the CLI may not
   // have persisted the aborted user turn, so starting fresh with visible history preserves context.
   if (prior.status && prior.status !== 'done') return { mode: 'new' };
@@ -259,7 +259,7 @@ export function geminiSessionPlan(conv, parentId, cwd = null, account = null, ma
   // Sessions live on the computer that ran them (remote-runtimes.js).
   if ((prior.machine || null) !== (machine || null)) return { mode: 'new' };
   if (cwd && prior.cwd && prior.cwd !== cwd) return { mode: 'new' };
-  if (conv.tips?.[`gemini:${prior.geminiSessionId}`] === prior.id) {
+  if (conv.tips?.[`${provider}:${prior.geminiSessionId}`] === prior.id) {
     return { mode: 'resume', sessionId: prior.geminiSessionId };
   }
   return { mode: 'new' };

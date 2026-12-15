@@ -26,7 +26,7 @@ import { failoverPage, failoverRow } from './failover.js';
 import { trackEvent } from './behavior.js';
 import { snippetsSection } from './snippets-settings.js';
 import { getCachedUsageGlance, usagePane } from './usage.js';
-import { CLI_SUBPAGES, cliInstallSection } from './cli-settings.js';
+import { CLI_SUBPAGES, cliInstallSection, cliRecoverySection } from './cli-settings.js';
 
 const $ = (id) => document.getElementById(id);
 const WIDE = window.matchMedia('(min-width: 820px)');
@@ -99,6 +99,7 @@ const TABS = [
       return [
         providersSection(sec, h, nav),
         cliInstallSection(sec, h),
+        cliRecoverySection(sec, h),
         failoverRow(h, nav),
         concurrencySection(sec, h),
         drillGroup('扩展与记忆', [

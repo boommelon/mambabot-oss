@@ -104,6 +104,13 @@ async function onUser(content) {
     return;
   }
   if (text.includes('claude-limit')) {
+    if (text.includes('after-work')) {
+      for (const [id, name, input] of [['step1', 'Bash', { command: 'npm test' }], ['step2', 'Edit', { file_path: 'notes.md' }]]) {
+        out({ type: 'assistant', message: { id, content: [{ type: 'tool_use', id, name, input }] } });
+        out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+      }
+      streamText('msg_partial', ['checked highlights']);
+    }
     // What Claude Code says once the plan's limit is reached.
     const s = "You've hit your limit · resets 3pm (Asia/Shanghai)";
     streamText('msg_l', [s]);

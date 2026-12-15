@@ -1,0 +1,73 @@
+const scopeField = { type: ['string', 'null'], description: '工作空间 id（见 list_scheduled_tasks 的 projects 和 currentProjectId）；null 表示全局。省略时新建为全局、修改时保持原归属、查询时列出全部。' };
+const timingFields = {
+  scheduleKind: { type: 'string', enum: ['cron', 'once'], description: '重复任务使用 cron，单次任务使用 once 并提供 runAt' },
+  runAt: { type: 'string', description: '单次执行时间，ISO 8601；不带时区时按服务器时间解释' },
+};
+
+export const SCHEDULED_TASK_TOOLS = [
+  {
+    name: 'list_scheduled_tasks',
+    description: '列出所有者在 assistant-web 里的全部定时任务（id、名称、cron、指令、AI 服务 runtime、模型、推理强度、启用状态、下次/上次运行时间），以及可选的 AI 服务（runtimes，每个带默认模型和可选模型及其推理强度）。每个任务固定在自己的 runtime 上运行；model/effort 为 null 表示用该服务的默认模型/强度。',
+    inputSchema: { type: 'object', properties: { projectId: scopeField }, additionalProperties: false },
+  },
+  {
+    name: 'create_scheduled_task',
+    description: '新建定时任务。到点发送 prompt。cron 依次为分、时、日、月、星期，按 list_scheduled_tasks 返回的 timezone 计时。在当前工作空间创建时传 currentProjectId。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '简短名称' },
+        projectId: scopeField,
+        ...timingFields,
+        prompt: { type: 'string', description: '到点时发送给 AI 的完整指令' },
+        cron: { type: 'string', description: '例如 "0 9 * * *" 表示每天 9:00' },
+        enabled: { type: 'boolean' },
+        runtime: { type: 'string', description: '可选：AI 服务 id（见 list_scheduled_tasks 返回的 runtimes），不填则用当前对话所用的服务' },
+        model: { type: ['string', 'null'], description: '可选：该 runtime 下的模型值，null=该服务的默认模型' },
+        effort: { type: ['string', 'null'], description: '可选：推理强度，必须是该模型支持的级别，null=跟随默认' },
+        target: { type: 'string', enum: ['new', 'same'], description: 'new=每次新建对话，same=始终写入同一个对话' },
+      },
+      required: ['name', 'prompt'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'update_scheduled_task',
+    description: '修改已有定时任务的任意字段（只传要改的字段）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' }, name: { type: 'string' }, prompt: { type: 'string' }, cron: { type: 'string' },
+        projectId: scopeField,
+        ...timingFields,
+        enabled: { type: 'boolean' },
+        runtime: { type: 'string', description: 'AI 服务 id；换服务而不传 model 时模型改为该服务的默认模型' },
+        model: { type: ['string', 'null'], description: 'null=该服务的默认模型' },
+        effort: { type: ['string', 'null'], description: 'null=跟随默认；可以单独修改' },
+        target: { type: 'string', enum: ['new', 'same'] },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'delete_scheduled_task',
+    description: '删除一个定时任务。',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+  },
+  {
+    name: 'run_scheduled_task',
+    description: '立即手动触发运行一个已有的定时任务。',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+  },
+  {
+    name: 'list_task_runs',
+    description: '查看指定定时任务的近期执行历史记录（开始/结束时间、耗时、成功/失败/超时状态、错误信息与关联对话 id）。',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+];

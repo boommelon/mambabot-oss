@@ -18,11 +18,12 @@ export function createPanelRoutes({
   remoteHosts, remoteSvcs, runtimeList, clearRemoteDefault, terminal, browser,
   uploads, hostFiles, remoteImages, cwdOf,
 }) {
-  const tasksPayload = () => ({
-    tasks: scheduler.list(), timezone: serverZone, utcOffsetMinutes: -new Date().getTimezoneOffset(), now: new Date().toISOString(),
+  const tasksPayload = (projectId) => ({
+    tasks: scheduler.list(projectId), projects: projects.list().map(({ id, name }) => ({ id, name })),
+    timezone: serverZone, utcOffsetMinutes: -new Date().getTimezoneOffset(), now: new Date().toISOString(),
   });
 
-  async function tasksApi(req, res, path, method) {
+  async function tasksApi(req, res, path, method, params) {
     const wrap = async (fn) => {
       try {
         return await fn();
@@ -32,7 +33,10 @@ export function createPanelRoutes({
       }
     };
     if (path === '/api/tasks') {
-      if (method === 'GET') return sendJson(res, 200, tasksPayload());
+      if (method === 'GET') {
+        const scope = params?.get('projectId') ?? undefined;
+        return sendJson(res, 200, tasksPayload(scope === 'global' ? null : scope));
+      }
       if (method === 'POST') {
         const body = await readBody(req);
         return wrap(async () => sendJson(res, 201, { task: await scheduler.create(body, 'owner'), ...tasksPayload() }));
@@ -143,11 +147,14 @@ export function createPanelRoutes({
     }
     if (!action && method === 'DELETE') {
       if (!projects.get(key)) throw new HttpError(404, '项目不存在');
+      const bound = scheduler.list(key).length;
+      if (bound) throw new HttpError(409, `这个工作空间仍有 ${bound} 个定时任务，请先在「工作空间定时任务」里更改归属或删除任务。`);
+      // Remove from the registry before yielding so a concurrent create cannot bind a new task.
+      await projects.remove(key);
       for (const conv of store.list().filter((c) => c.projectId === key)) {
         delete conv.projectId;
         await store.saveNow(conv);
       }
-      await projects.remove(key);
       return sendJson(res, 200, projectsPayload());
     }
     if (method !== 'GET' || !action) throw new HttpError(405, '不支持的请求方法');

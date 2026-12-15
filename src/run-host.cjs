@@ -88,7 +88,7 @@ class FrameReader {
 function resolveBin(name) {
   const home = os.homedir();
   const extra = WIN
-    ? [path.join(home, '.local', 'bin'), path.join(process.env.APPDATA || home, 'npm')]
+    ? [path.join(home, '.local', 'bin'), path.join(process.env.APPDATA || home, 'npm'), path.join(process.env.LOCALAPPDATA || home, 'agy', 'bin')]
     : [path.join(home, '.local', 'bin'), path.join(home, '.npm-global', 'bin'), '/usr/local/bin', '/opt/homebrew/bin'];
   const dirs = (process.env.PATH || '').split(path.delimiter).concat(extra).filter(Boolean);
   for (const d of dirs) {
@@ -550,8 +550,29 @@ function updateTool(spec) {
   process.exit(0);
 }
 
-/** Installs a CLI that is not here yet with npm (this runs on Node, so npm is next to it). */
-function installTool(spec) {
+function installerPlan(registry, windows, dir) {
+  const url = registry[windows ? 'win32' : 'posix'];
+  if (new URL(url).protocol !== 'https:') throw new Error('Invalid installer URL');
+  const file = path.join(dir, windows ? 'install.ps1' : 'install.sh');
+  return { url, file, cmd: windows ? 'powershell' : 'bash', args: windows ? ['-NoProfile', '-NonInteractive', '-File', file] : [file] };
+}
+
+async function installVendor(spec, run) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-install-'));
+  try {
+    const plan = installerPlan(spec.installer, WIN, temp);
+    const response = await fetch(plan.url, { signal: AbortSignal.timeout(60000) });
+    if (!response.ok || new URL(response.url).protocol !== 'https:') return false;
+    const script = await response.text();
+    if (!script.trim() || script.length > 2097152) return false;
+    fs.writeFileSync(plan.file, script, { mode: 0o700, flag: 'wx' });
+    return run(plan.cmd, plan.args).status === 0;
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+async function installTool(spec) {
   const run = (cmd, args) => cp.spawnSync(cmd, args, { encoding: 'utf8', timeout: 10 * 60 * 1000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   const versionOf = (r) => {
     const v = r && run(r.cmd, r.pre.concat(['--version']));
@@ -559,6 +580,11 @@ function installTool(spec) {
   };
   const say = (o) => { sayLine({ mambabot: 1, tool: spec.tool, ...o }); process.exit(0); };
   if (resolveBin(spec.tool)) say({ ok: true, already: true, after: versionOf(resolveBin(spec.tool)) });
+  if (spec.installer) {
+    const ok = await installVendor(spec, run).catch(() => false);
+    const after = ok && versionOf(resolveBin(spec.tool));
+    return say(after ? { ok: true, after } : { ok: false, error: ok ? 'version_check_failed' : 'vendor_install_failed' });
+  }
   const npm = npmCli();
   if (!npm || !spec.pkg) say({ ok: false, error: 'no_npm' });
   let out = '';
@@ -632,6 +658,6 @@ function remoteMain(code, rest) {
   if (buf.length) onData(Buffer.alloc(0));
 }
 
-module.exports = { FILE, FrameReader, TUNNEL, connectHost, frame, prepare, remoteMain };
+module.exports = { FILE, FrameReader, TUNNEL, connectHost, frame, prepare, remoteMain, installerPlan };
 
 if (require.main === module && process.argv[2] === 'daemon') daemonMain(process.argv[3], process.argv[4]);

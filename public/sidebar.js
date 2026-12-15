@@ -388,6 +388,7 @@ export function projectMenu(anchor, id) {
   if (!p) return;
   hooks.openMenu(anchor, [
     { icon: 'compose', label: '新对话', run: () => hooks.newChat(id) },
+    { icon: 'clock', label: '工作空间定时任务', run: () => { hooks.closeDrawer(); hooks.openTasks({ projectId: id }); } },
     { icon: 'folder', label: '浏览文件', run: () => { if (currentProject()?.id !== id) hooks.newChat(id); hooks.openFiles(); } },
     { icon: 'sliders', label: '项目设置与指令', run: () => hooks.openProjectSettings?.(id) },
     { icon: 'git-branch', label: 'Git 变更与提交', run: () => hooks.openGitPanel?.({ key: id, tab: 'git' }) },

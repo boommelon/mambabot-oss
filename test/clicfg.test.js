@@ -262,7 +262,9 @@ test('installing on a connected computer: npm there through the run host, then t
   const rt = { remoteHosts: host, remoteSvcs: { nameOf: () => '书房电脑', refresh: async (k) => { refreshed.push(k); } } };
   try {
     const inst = new CliInstaller({ cfg: { claudeBin: process.execPath, claudePrefixArgs: ['x'], codexBin: 'c', geminiBin: 'g', npmMirrors: ['https://registry.npmmirror.com'] }, log: quiet, rt });
-    assert.deepEqual((await inst.list()).map((i) => [i.id, i.name, i.hostName, i.how]), [['codex@pc1', 'Codex', '书房电脑', 'npm']]);
+    assert.deepEqual((await inst.list()).map((i) => [i.id, i.name, i.hostName, i.how]), [
+      ['codex@pc1', 'Codex', '书房电脑', 'npm'], ['gemini@pc1', 'Antigravity', '书房电脑', '官方安装脚本'],
+    ]);
     inst.start('codex@pc1');
     for (let i = 0; i < 50 && inst.jobs.get('codex@pc1').state === 'installing'; i += 1) await sleep(20);
     const it = (await inst.list())[0];
@@ -272,6 +274,27 @@ test('installing on a connected computer: npm there through the run host, then t
     assert.deepEqual(refreshed, ['codex@pc1']);
     assert.equal(it.login.command, 'codex login --device-auth');
     assert.match(it.login.where, /书房电脑/);
+    host.installTool = async (h, bin, { pkg, installer }) => {
+      assert.equal(bin, 'agy');
+      assert.equal(pkg, null);
+      const { installerPlan } = await import('../src/run-host.cjs');
+      const posix = installerPlan(installer, false, dirs.root);
+      const win = installerPlan(installer, true, dirs.root);
+      assert.equal(posix.url, 'https://antigravity.google/cli/install.sh');
+      assert.deepEqual([posix.cmd, ...posix.args], ['bash', join(dirs.root, 'install.sh')]);
+      assert.equal(win.url, 'https://antigravity.google/cli/install.ps1');
+      assert.deepEqual([win.cmd, ...win.args], ['powershell', '-NoProfile', '-NonInteractive', '-File', join(dirs.root, 'install.ps1')]);
+      tools.add('gemini');
+      return { ok: true, after: '1.2.3' };
+    };
+    inst.start('gemini@pc1');
+    for (let i = 0; i < 50 && inst.jobs.get('gemini@pc1').state === 'installing'; i += 1) await sleep(20);
+    const agy = inst.item('gemini', 'pc1');
+    assert.equal(agy.state, 'installed', agy.message);
+    assert.equal(agy.version, '1.2.3');
+    assert.match(agy.login.hint, /Google/);
+    assert.equal(agy.login.command, 'agy acp --login');
+    assert.equal(refreshed.at(-1), 'gemini@pc1');
 
     // The run host's install mode, end to end through ssh: a CLI already there is reported as such.
     const sshConfig = join(dirs.root, 'ssh_config');

@@ -149,7 +149,7 @@ export class RemoteFiles {
 
   /** Reads under way for a new transfer: as many as the last one ended with (its quickest round trip is learned anew). */
   pace(host) {
-    const { speed } = lanes.of(host);
+    const speed = lanes.of(host).rates.get;
     const last = this.paces.get(host);
     const pace = new Pace(last ? last.n : (speed ? Math.max(1, Math.round(speed / BLOCK / 4)) : 4));
     this.paces.set(host, pace);
@@ -188,7 +188,7 @@ export class RemoteFiles {
       s.copies.set(local, (async () => {
         const tmp = `${local}.part`;
         const handle = await sess.open(f.path, OPEN.READ);
-        lanes.copy(m.host, sess.child, f.size);
+        lanes.copy(m.host, sess.child, f.size, 'get');
         try {
           await pipeline(readStream(sess, handle, 0, f.size - 1, { pace: this.pace(m.host), own: false }), createWriteStream(tmp, { mode: 0o600 }));
           await rename(tmp, local);
@@ -226,7 +226,7 @@ export class RemoteFiles {
         name: f.name, size: f.size, type, etag: `"r-${f.size.toString(36)}-${Math.round((f.mtimeMs || 0) / 1000).toString(36)}"`,
         open: (start, end) => {
           opened = true;
-          lanes.copy(m.host, sess.child, 0);
+          lanes.copy(m.host, sess.child, 0, 'get');
           return readStream(sess, handle, start, end, { pace: this.pace(m.host) });
         },
         release: () => { if (!opened) sess.end(); },
@@ -334,7 +334,7 @@ export class SftpBackend {
     const { sess } = this;
     const tmp = posix.join(posix.dirname(target), `.${posix.basename(target)}.mambabot-${randomBytes(4).toString('hex')}.tmp`);
     const perm = like?.perm ? like.perm & 0o777 : null;
-    if (data.length > 256 * 1024) lanes.copy(this.m.host, sess.child, data.length);
+    if (data.length > 256 * 1024) lanes.copy(this.m.host, sess.child, data.length, 'put');
     const handle = await sess.open(tmp, OPEN.WRITE | OPEN.CREAT | OPEN.EXCL | OPEN.TRUNC, { perm });
     try {
       try {

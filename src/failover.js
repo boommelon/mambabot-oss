@@ -11,6 +11,7 @@ import { ACCOUNT_FAILURE } from './remote-runtimes.js';
 import { AUTH_ERROR } from './codex.js';
 import { VERIFICATION_REQUIRED } from './gemini-protocol.js';
 import { catalogKey, idOfRuntime } from './runtimes.js';
+import { continuationNotes } from './handoff.js';
 
 export const FAILOVER_SCOPES = ['all', 'scheduledOnly'];
 export const MAX_CHAIN = 6;
@@ -97,6 +98,7 @@ export function failoverCause({ status, error, provider = null, remote = false }
 /** A service that says it cannot take replies now (checked before a scheduled task starts). */
 export function unavailableCause(availability) {
   const a = availability || {};
+  if (a.state === 'limit' || a.state === 'balance') return { kind: a.state, text: a.message || '' };
   if (a.state === 'offline') return { kind: 'offline', text: a.message || '' };
   if (a.state === 'authentication_required') return { kind: 'login', text: a.message || '' };
   if (a.state === 'verification_required') return { kind: 'verify', text: a.message || '' };
@@ -170,14 +172,30 @@ export class Failover {
     };
   }
 
-  /**
-   * Called as a reply settles (run-hooks.js). True when it moves to the next runtime: the new
-   * reply then reports the outcome, and `giveUp` reports this one if none could start.
-   */
-  take(run, status, error, giveUp) {
+  /** Only service unavailability may move an interactive turn; project and permission gates still apply. */
+  async beforeChat(from, select) {
+    if (!this.applies(false)) return null;
+    const cause = unavailableCause(this.rt.serviceOf(catalogKey(from))?.availability);
+    if (!cause) return null;
+    const tried = [idOfRuntime(from)];
+    for (const c of this.candidates(tried)) {
+      tried.push(c.id);
+      try {
+        const sel = await select(c);
+        return { sel, lead: this.lead(from, c, cause, tried), cause };
+      } catch (err) {
+        if (![400, 409].includes(err.status)) throw err;
+      }
+    }
+    return null;
+  }
+
+  /** False if ineligible; otherwise the one pending transition owns this turn until it settles. */
+  take(run, status, error) {
     const { msg, conv } = run;
     if (!this.chats || run.stopRequested || run.timedOut || !msg?.requested) return false;
-    const cause = failoverCause({ status, error, provider: msg.provider || msg.requested.provider, remote: Boolean(run.remote) });
+    const cause = status === 'error' && msg.acpError?.kind === 'auth' ? { kind: 'login', text: REASON_TEXT.login }
+      : failoverCause({ status, error, provider: msg.provider || msg.requested.provider, remote: Boolean(run.remote) });
     if (!cause) return false;
     const taskId = run.scheduledTaskId || msg.scheduledTaskId || null;
     if (!this.applies(Boolean(taskId))) return false;
@@ -190,15 +208,16 @@ export class Failover {
       this.record(conv, 'exhausted', `${why(this.nameOf(msg.requested), cause)}，没有可换用的服务：${clip(cause.text, 160)}`);
       return false;
     }
-    this.moveOn(run, cause, tried, list, taskId)
-      .then((moved) => { if (!moved) giveUp(); })
-      .catch((err) => { this.log.warn('自动换用失败', err.message); giveUp(); });
-    return true;
+    return this.moveOn(run, cause, tried, list, taskId)
+      .catch((err) => { this.log.warn('自动换用失败', err.message); return false; });
   }
 
   async moveOn(run, cause, tried, list, taskId) {
     const { msg, conv } = run;
     const task = taskId ? this.scheduler?.get(taskId) : null;
+    const expectedProjectId = msg.projectId === undefined ? conv.projectId ?? null : msg.projectId;
+    if ((conv.projectId ?? null) !== expectedProjectId || (taskId && (!task || (task.projectId ?? null) !== expectedProjectId))) return false;
+    const continuation = continuationNotes(conv, msg);
     const extra = taskId ? {
       scheduledTaskId: taskId, permissionModeOverride: task?.permissionMode || 'inherit', timeoutSec: task?.timeoutSec || 600,
     } : {};
@@ -207,10 +226,11 @@ export class Failover {
       if (this.store.get(conv.id) !== conv || this.runs.isRunning(conv.id) || conv.leafId !== msg.id) return false;
       tried.push(c.id);
       const lead = this.lead(msg.requested, c, cause, tried);
+      lead.failover.previous = msg.id;
       try {
         const started = await this.chats.answerAgain(conv, {
           userMessageId: msg.parentId, runtime: c.id, model: c.model || '', effort: c.effort || '',
-        }, null, { lead, ...extra });
+        }, null, { lead, continuation, expectedLeaf: msg.id, expectedProjectId, ...extra });
         if (taskId) this.scheduler?.runLog.alias(run.id, started.run.id);
         this.announce(conv, lead, cause, taskId);
         return true;

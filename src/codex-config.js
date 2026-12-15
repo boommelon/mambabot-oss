@@ -9,9 +9,15 @@ function toml(value) {
 }
 
 /** MCP servers as Codex `-c` options, header values in `env`; `merge`: added to another computer's own list, optional. */
-export function codexMcpConfig(servers = [], permissionMode = 'manual', { merge = false } = {}) {
+export function codexMcpConfig(servers = [], permissionMode = 'manual', { merge = false, plan = null } = {}) {
   const env = {};
   const mcp = {};
+  if (plan && !merge) {
+    for (const name of plan.disabled) mcp[name] = { enabled: false };
+    for (const [name, spec] of Object.entries(plan.additions)) {
+      mcp[name] = { ...spec, required: false, default_tools_approval_mode: 'prompt' };
+    }
+  }
   servers.forEach((server, index) => {
     const headers = {};
     for (const [i, header] of (server.headers || []).entries()) {
@@ -25,8 +31,8 @@ export function codexMcpConfig(servers = [], permissionMode = 'manual', { merge 
   return { env, args };
 }
 
-export function codexProcessConfig(cfg, servers = [], permissionMode = 'manual') {
-  const mcp = codexMcpConfig(servers, permissionMode);
+export function codexProcessConfig(cfg, servers = [], permissionMode = 'manual', plan = null) {
+  const mcp = codexMcpConfig(servers, permissionMode, { plan });
   const env = sanitizeChildEnv(process.env, { CODEX_HOME: cfg.codexHome, NO_COLOR: '1', ...mcp.env });
   for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'OPENAI_BASE_URL']) delete env[key];
   return { env, args: [...(cfg.codexPrefixArgs || []), '-c', 'cli_auth_credentials_store="file"',

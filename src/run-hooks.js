@@ -1,7 +1,6 @@
 import { conversationSummary } from './conversation-view.js';
 import { snapshotReplyImages } from './media.js';
-import { isSafeUiMcpTool } from './ui-mcp.js';
-import { isSafeSnippetTool } from './snippets.js';
+import { isSafeTaskTool } from './task-tool-policy.js';
 
 // What happens around a reply and a scheduled task: the page hears about state changes, tool
 // approvals go through the owner's policy rules (or to the owner, with a notification), usage is
@@ -51,7 +50,8 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
   };
   runs.onApprovalChange = (run, id, part) => {
     if (part?.state === 'pending' && !part.safetyCheck) {
-      if (isSafeUiMcpTool(part.tool) || isSafeSnippetTool(part.tool)) {
+      // Codex/ACP check the structured request before emitting any approval card.
+      if (!run.backend && isSafeTaskTool(part.tool)) {
         queueMicrotask(() => runs.decide(run.conv.id, id, 'allow'));
         return;
       }
@@ -82,7 +82,6 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
     }
   };
   runs.onRunSettled = (run, status, error) => {
-    emitConv(run);
     const taskId = run.scheduledTaskId || run.msg?.scheduledTaskId || null;
     const u = run.msg?.usage || {};
     const cu = run.msg?.codexUsage || {};
@@ -95,7 +94,16 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
       cacheReadTokens: u.cacheReadTokens ?? cu.cachedInputTokens ?? 0, costUsd: u.costUsd ?? 0, durationMs: u.durationMs ?? 0,
     }).catch(() => {});
     // A reply moving to the next runtime of the owner's chain (failover.js) leaves its outcome to the new one.
-    if (failover?.take(run, status, error, () => report(run, status, error))) return;
+    const moving = failover?.take(run, status, error);
+    if (moving) {
+      runs.setStatus(run, 'switching');
+      return moving.then((moved) => {
+        runs.setStatus(run, moved ? 'transferred' : status, moved ? null : error);
+        emitConv(run);
+        if (!moved) report(run, status, error);
+      });
+    }
+    emitConv(run);
     report(run, status, error);
   };
   /** A settled reply's outcome: its scheduled task's record, or a notification. */
@@ -110,14 +118,14 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
         kind: 'run_error', severity: 'high',
         title: `回复出错：${run.conv?.title || '对话'}`,
         body: error || '运行异常结束',
-        convId: run.conv?.id || null,
+        convId: run.conv?.id || null, replyId: run.msg.id,
       }).catch(() => {});
     } else if (status === 'done') {
       notifications.dispatch({
         kind: 'run_done', severity: 'normal',
         title: `回复已完成：${run.conv?.title || '对话'}`,
         body: '点击查看完整结果',
-        convId: run.conv?.id || null,
+        convId: run.conv?.id || null, replyId: run.msg.id,
       }).catch(() => {});
     }
   };

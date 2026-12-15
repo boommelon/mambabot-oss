@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { PERMISSION_MODES, runtimeId } from './runtimes.js';
 import { TaskRunLog } from './task-runs.js';
+import { SCHEDULED_TASK_TOOLS } from './scheduled-task-tools.js';
 import { TODO_TOOLS, TODO_TOOL_NAMES, todoToolCall } from './todos.js';
 import { PLANNER_TOOLS, PLANNER_TOOL_NAMES, plannerToolCall } from './local-planner.js';
 import { localDate } from './planner.js';
@@ -140,6 +141,8 @@ export class TaskScheduler {
     this.tasks = Array.isArray(saved.tasks) ? saved.tasks : [];
     const now = this.now();
     for (const t of this.tasks) {
+      t.projectId ??= null;
+      if (this.missingProject(t)) t.enabled = false;
       if (t.scheduleKind === 'once') {
         t.nextRunAt = t.enabled && t.runAt && Date.parse(t.runAt) > now.getTime() ? t.runAt : null;
       } else {
@@ -163,9 +166,14 @@ export class TaskScheduler {
     return writeJsonAtomic(this.path, { tasks: this.tasks });
   }
 
-  list() {
-    return this.tasks.map((t) => ({
+  missingProject(task) {
+    return Boolean(task.projectId && this.projectExists && !this.projectExists(task.projectId));
+  }
+
+  list(projectId = undefined) {
+    return this.tasks.filter((t) => projectId === undefined || (t.projectId ?? null) === projectId).map((t) => ({
       ...t,
+      ...(this.missingProject(t) ? { missingProject: true } : {}),
       scheduleText: t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
       stats: this.runLog.statsForTask(t.id),
     }));
@@ -191,12 +199,22 @@ export class TaskScheduler {
       if (!out.prompt) throw new Error('要执行的指令不能为空');
     }
     const kind = input.scheduleKind ?? existing?.scheduleKind ?? 'cron';
+    if (!['cron', 'once'].includes(kind)) throw new Error('不支持的触发方式');
+    if (kind === 'cron' && input.runAt != null) throw new Error('指定单次时间时请使用 scheduleKind=once');
+    if (kind === 'once' && input.cron) throw new Error('单次任务不能同时指定 cron');
     if (input.scheduleKind !== undefined) out.scheduleKind = kind === 'once' ? 'once' : 'cron';
     if (kind === 'once') {
       if (!existing || input.runAt !== undefined || input.scheduleKind === 'once') {
-        const ts = Date.parse(String(input.runAt || existing?.runAt || ''));
+        const value = String(input.runAt ?? existing?.runAt ?? '');
+        const ts = Date.parse(value);
         if (!Number.isFinite(ts)) throw new Error('一次性任务需要有效的执行时间');
+        if (/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value)) {
+          const d = new Date(ts);
+          const clock = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes()];
+          if (clock.some((x, i) => x !== Number(value.split(/[-T:]/)[i]))) throw new Error('服务器时区不存在这个时刻，请重新选择');
+        }
         out.runAt = new Date(ts).toISOString();
+        if (ts <= this.now().getTime() && out.runAt !== existing?.runAt) throw new Error('单次执行时间必须晚于当前时间');
       }
       out.cron = '';
     } else if (!existing || input.cron !== undefined || input.scheduleKind === 'cron') {
@@ -206,7 +224,10 @@ export class TaskScheduler {
       if (input.scheduleKind === 'cron') out.runAt = null;
     }
     if (input.projectId !== undefined) {
-      const pid = input.projectId ? String(input.projectId).trim() : null;
+      if (input.projectId !== null && (typeof input.projectId !== 'string' || !input.projectId.trim())) {
+        throw new Error('请选择工作空间，或使用 null 指定全局');
+      }
+      const pid = input.projectId?.trim() ?? null;
       if (pid && this.projectExists && !this.projectExists(pid)) throw new Error('指定的项目不存在');
       out.projectId = pid;
     }
@@ -289,7 +310,15 @@ export class TaskScheduler {
   async update(id, input, by = 'owner') {
     const task = this.get(id);
     if (!task) throw new Error('定时任务不存在');
-    Object.assign(task, this.clean(input, task), { updatedAt: this.now().toISOString(), updatedBy: by });
+    if (input.ifUpdatedAt !== undefined && input.ifUpdatedAt !== task.updatedAt) throw new Error('此任务已在其他窗口修改，请返回详情重新编辑');
+    const change = this.clean(input, task);
+    if (change.enabled && change.projectId === undefined && this.missingProject(task)) throw new Error('原工作空间已不存在，请重新选择');
+    if ((change.projectId !== undefined && change.projectId !== task.projectId)
+        || (change.target !== undefined && change.target !== task.target)) {
+      if (this.firing.has(id)) throw new Error('任务正在启动，请稍后再修改归属或目标');
+      change.conversationId = null;
+    }
+    Object.assign(task, change, { updatedAt: this.now().toISOString(), updatedBy: by });
     task.nextRunAt = !task.enabled ? null : (task.scheduleKind === 'once' ? task.runAt : nextRun(task.cron, this.now()).toISOString());
     await this.save();
     return task;
@@ -325,6 +354,7 @@ export class TaskScheduler {
   }
 
   async execute(task, { manual = false } = {}) {
+    if (this.missingProject(task)) throw new Error('原工作空间已不存在，请重新选择');
     if (this.firing.has(task.id)) throw new Error('这个任务正在启动');
     this.firing.add(task.id);
     try {
@@ -395,70 +425,6 @@ export class TaskScheduler {
 
 export const TASK_SERVER = 'assistant-tasks';
 
-const TOOLS = [
-  {
-    name: 'list_scheduled_tasks',
-    description: '列出所有者在 assistant-web 里的全部定时任务（id、名称、cron、指令、AI 服务 runtime、模型、推理强度、启用状态、下次/上次运行时间），以及可选的 AI 服务（runtimes，每个带默认模型和可选模型及其推理强度）。每个任务固定在自己的 runtime 上运行；model/effort 为 null 表示用该服务的默认模型/强度。',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'create_scheduled_task',
-    description: '新建一个定时任务。到点时服务器会用 prompt 作为一条新消息，在任务的 AI 服务上启动一次回复。cron 是标准 5 段表达式（分 时 日 月 星期），按服务器本地时间（北京时间）计算。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: '简短名称' },
-        prompt: { type: 'string', description: '到点时发送给 AI 的完整指令' },
-        cron: { type: 'string', description: '例如 "0 9 * * *" 表示每天 9:00' },
-        enabled: { type: 'boolean' },
-        runtime: { type: 'string', description: '可选：AI 服务 id（见 list_scheduled_tasks 返回的 runtimes），不填则用当前对话所用的服务' },
-        model: { type: ['string', 'null'], description: '可选：该 runtime 下的模型值，null=该服务的默认模型' },
-        effort: { type: ['string', 'null'], description: '可选：推理强度，必须是该模型支持的级别，null=跟随默认' },
-        target: { type: 'string', enum: ['new', 'same'], description: 'new=每次新建对话，same=始终写入同一个对话' },
-      },
-      required: ['name', 'prompt', 'cron'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'update_scheduled_task',
-    description: '修改已有定时任务的任意字段（只传要改的字段）。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string' }, name: { type: 'string' }, prompt: { type: 'string' }, cron: { type: 'string' },
-        enabled: { type: 'boolean' },
-        runtime: { type: 'string', description: 'AI 服务 id；换服务而不传 model 时模型改为该服务的默认模型' },
-        model: { type: ['string', 'null'], description: 'null=该服务的默认模型' },
-        effort: { type: ['string', 'null'], description: 'null=跟随默认；可以单独修改' },
-        target: { type: 'string', enum: ['new', 'same'] },
-      },
-      required: ['id'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'delete_scheduled_task',
-    description: '删除一个定时任务。',
-    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
-  },
-  {
-    name: 'run_scheduled_task',
-    description: '立即手动触发运行一个已有的定时任务。',
-    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
-  },
-  {
-    name: 'list_task_runs',
-    description: '查看指定定时任务的近期执行历史记录（开始/结束时间、耗时、成功/失败/超时状态、错误信息与关联对话 id）。',
-    inputSchema: {
-      type: 'object',
-      properties: { id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
-      required: ['id'],
-      additionalProperties: false,
-    },
-  },
-];
-
 const view = (t) => ({
   id: t.id, name: t.name, scheduleKind: t.scheduleKind || 'cron', cron: t.cron, runAt: t.runAt || null,
   schedule: t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
@@ -492,6 +458,7 @@ export class TaskMcp {
   }
 
   runEnded(runId) {
+    this.extensions?.forgetRun?.(runId);
     for (const [hash, id] of this.tokens) if (id === runId) this.tokens.delete(hash);
   }
 
@@ -508,7 +475,7 @@ export class TaskMcp {
   async call(name, args = {}, runId = null) {
     const s = this.scheduler;
     switch (name) {
-      case 'list_scheduled_tasks': return { tasks: s.list().map(view), ...this.info() };
+      case 'list_scheduled_tasks': return { tasks: s.list(args.projectId).map(view), ...this.info(runId) };
       case 'create_scheduled_task': return { created: view(await s.create(args, 'claude', this.runtimeOf(runId))) };
       case 'update_scheduled_task': {
         const { id, ...rest } = args;
@@ -518,6 +485,7 @@ export class TaskMcp {
       case 'run_scheduled_task': return { task: view(await s.runNow(String(args.id || ''))) };
       case 'list_task_runs': return { taskId: String(args.id || ''), runs: s.runsFor(String(args.id || ''), Number(args.limit) || 20) };
       default:
+        if (name === 'read_project_skill' && this.extensions) return this.extensions.readSkill(runId, args.name);
         if (this.todos && TODO_TOOL_NAMES.has(name)) return todoToolCall(this.todos, name, args);
         if (this.planner?.enabled && PLANNER_TOOL_NAMES.has(name)) return plannerToolCall(this.planner, localDate, name, args);
         if (this.ui && UI_TOOL_NAMES.has(name)) return uiToolCall(this.ui, name, args);
@@ -547,10 +515,11 @@ export class TaskMcp {
         })];
       case 'ping': return [200, reply({})];
       case 'tools/list': return [200, reply({ tools: [
-        ...TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.planner?.enabled ? PLANNER_TOOLS : []),
+        ...SCHEDULED_TASK_TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.planner?.enabled ? PLANNER_TOOLS : []),
         ...(this.ui ? UI_TOOLS : []), ...(this.failover ? FAILOVER_TOOLS : []),
         ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? [...MEMORY_TOOLS, DISTILL_TOOL] : []), ...(this.snippets ? SNIPPET_TOOLS : []),
         ...(this.cliSettings ? CLI_SETTINGS_TOOLS : []),
+        ...(this.extensions?.skillTools?.(runId) || []),
       ] })];
       case 'tools/call':
         try {
