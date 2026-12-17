@@ -4,10 +4,10 @@
 // - Archive/unarchive & move conversation between projects
 // - One-off switch-model Regenerate menu (compare models without mutating chat default)
 // - Jump to any historical message via ?around= + highlight flash
-// - Long-paste auto-attachment (> 18000 chars -> pasted-.txt)
+// - Long-paste auto-attachment (over the saved character limit -> pasted-.txt)
 // - Live multi-tab / multi-device SSE conversation list & active state sync
 
-const LONG_PASTE_LIMIT = 18000;
+import { longPasteLimit, pastedFile } from './long-paste.js';
 
 export function createChatActions({
   state, ui, api, toast, confirmDialog, openMenu, deliver, afterStart,
@@ -139,7 +139,7 @@ export function createChatActions({
     });
   }
 
-  /** Packages oversized pasted text (>18KB) into a clean `.txt` upload so the composer stays snappy. */
+  /** Packages oversized pasted text into a `.txt` upload so the composer stays snappy. */
   function handleLongPaste(e) {
     const files = [...(e.clipboardData?.files || [])];
     if (files.length) {
@@ -148,15 +148,26 @@ export function createChatActions({
       return true;
     }
     const text = e.clipboardData?.getData('text/plain') || '';
-    if (text.length > LONG_PASTE_LIMIT) {
+    if (text.length > longPasteLimit()) {
       e.preventDefault();
-      const stamp = new Date().toISOString().replace(/[:.T]/g, '-').slice(0, 19);
-      const file = new File([text], `pasted-${stamp}.txt`, { type: 'text/plain' });
-      addFiles([file]);
+      addFiles([pastedFile(text, 'txt')]);
       toast(`超长文本（${text.length.toLocaleString()} 字）已自动转为附件上传`);
       return true;
     }
     return false;
+  }
+
+  /** Turns the text in the composer into a Markdown attachment. */
+  function pasteAsMarkdown() {
+    const text = ui.input?.value || '';
+    if (!text.trim()) {
+      toast('先在输入框写下或粘贴要转成附件的文字');
+      return;
+    }
+    addFiles([pastedFile(text, 'md')]);
+    ui.input.value = '';
+    ui.input.dispatchEvent(new Event('input', { bubbles: true }));
+    toast('已转为 Markdown 附件');
   }
 
   let listSyncTimer = null;
@@ -206,6 +217,8 @@ export function createChatActions({
   }
 
   // Global quote bus (used by Doctor self-healing & Monitor AI diagnostics without bloating app.js)
+  window.addEventListener('mambabot:paste-as-md', () => pasteAsMarkdown());
+
   window.addEventListener('mambabot:quote', (e) => {
     const snippet = String(e.detail || '').trim();
     if (!snippet || !ui.input) return;
@@ -225,6 +238,6 @@ export function createChatActions({
 
   return {
     forkConversation, deleteMessage, archiveConversation, moveConversationProject,
-    openRegenerateMenu, jumpToMessage, handleLongPaste, onConvEvent, markCurrentRead, syncMeter,
+    openRegenerateMenu, jumpToMessage, handleLongPaste, pasteAsMarkdown, onConvEvent, markCurrentRead, syncMeter,
   };
 }
