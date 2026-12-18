@@ -1,31 +1,52 @@
-/* Collaborative Memory Hub & Periodic Distillation sheet (#memory-dialog) */
+/* Collaborative Wiki Memory Hub, L0 System Kernel & Distillation sheet (#memory-dialog) */
 /* All vertical containers use flex-direction: column; min-width: 0 (zero grid overflow). */
 .mem-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  min-width: 0;
 }
-.mem-tabs { max-width: 100%; }
-.mem-tabs button { padding: 6px 12px; }
+/* Single-row horizontal scrolling tab bar — zero wrapping or overflow even on 360px phones */
+.mem-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
+  width: 100%;
+}
+.mem-tabs::-webkit-scrollbar { display: none; }
+.mem-tabs button {
+  flex: none;
+  white-space: nowrap;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+@media (min-width: 640px) {
+  .mem-tabs button { flex: 1 1 0; text-align: center; }
+}
+@media (pointer: coarse) {
+  .mem-tabs button { min-height: 40px; padding: 8px 13px; }
+}
 .mem-tabs button[aria-selected="true"] {
   background: var(--surface);
   color: var(--text);
   font-weight: 600;
   box-shadow: 0 1px 2px rgb(0 0 0 / .1);
 }
-.mem-pill {
-  font-size: 12px;
-  font-weight: 500;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  color: var(--text-2);
-  background: var(--surface-2);
-  white-space: nowrap;
-}
-.mem-pill.on { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); color: var(--accent); background: var(--accent-soft); }
+
+#memory-dialog .btn-sm { white-space: nowrap; }
 
 .mem-bar { display: flex; gap: 8px; align-items: center; }
 .mem-search {
@@ -39,8 +60,9 @@
   color: var(--text);
   font-size: 13.5px;
 }
-/* Single-row horizontal scrolling category chips */
-.mem-chips {
+
+/* Single-row dynamic feature pills & category chips */
+.mem-toggle-strip, .mem-chips {
   display: flex;
   flex-wrap: nowrap;
   gap: 6px;
@@ -48,7 +70,33 @@
   scrollbar-width: none;
   padding-bottom: 2px;
 }
-.mem-chips::-webkit-scrollbar { display: none; }
+.mem-toggle-strip::-webkit-scrollbar, .mem-chips::-webkit-scrollbar { display: none; }
+.mem-pill-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mem-pill-toggle.on {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+.mem-pill-toggle.warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
+}
 .mem-chip {
   flex: none;
   padding: 5px 12px;
@@ -66,6 +114,69 @@
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
+}
+
+.mem-budget-bar {
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mem-warn { color: var(--warn); font-weight: 600; }
+
+/* L0 System Kernel panel */
+.mem-kern-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.mem-kern-title { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.mem-kern-title p { margin: 0; }
+.mem-meter {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-3, var(--border));
+  overflow: hidden;
+}
+.mem-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width .2s ease;
+}
+.mem-meter-fill.warn { background: var(--warn); }
+.mem-kern-preview { max-height: 240px; overflow-y: auto; }
+
+/* Wiki bidirectional links inside L3 Card Detail */
+.mem-link-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.mem-link-lbl { font-size: 12px; }
+.mem-link-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mem-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  max-width: 100%;
+  cursor: pointer;
+}
+.mem-link-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-link-chip.broken {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 .mem-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -116,7 +227,7 @@
 .mem-editor textarea { resize: vertical; line-height: 1.55; }
 .mem-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); cursor: pointer; }
 .mem-check input { width: auto; }
-.mem-editor-acts { display: flex; gap: 8px; align-items: center; }
+.mem-editor-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 .mem-panel {
   padding: 14px;

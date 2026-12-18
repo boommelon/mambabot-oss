@@ -70,7 +70,7 @@ function dirOf(path) {
   return i < 0 ? '' : path.slice(0, i);
 }
 function joinPath(dir, rel) {
-  if (/^(\/|~\/|file:)/.test(rel)) return rel;
+  if (/^(\/|~\/|file:\/\/)/i.test(rel)) return rel;
   const out = dir ? dir.split('/') : [];
   const lead = String(dir).startsWith('/') ? '/' : '';
   for (const seg of rel.split('/')) {

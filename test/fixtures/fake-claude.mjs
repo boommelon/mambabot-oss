@@ -12,7 +12,7 @@ const has = (name) => args.includes(name);
 // --fork-session gives the continued conversation a new id, as the real CLI does.
 const sessionId = (has('--fork-session') ? null : flag('--resume')) || randomUUID();
 export const MODELS = [
-  { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], supportsFastMode: true },
   { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5', description: 'Fastest', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] },
   { value: 'claude-haiku-4-5-20251001', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5', description: 'Old' },
 ];
@@ -185,6 +185,14 @@ async function onUser(content) {
     const word = allowed ? `allowed${rules ? `+${rules}` : ''}` : 'denied';
     streamText('msg_t2', [word]);
     result(word);
+    return;
+  }
+  if (text.includes('args-settings')) {
+    const allSettings = [];
+    for (let i = 0; i < args.length; i += 1) if (args[i] === '--settings') allSettings.push(args[i + 1]);
+    const s = `settingsCount=${allSettings.length} settings=${allSettings[0] || ''}`;
+    streamText('msg_as', [s]);
+    result(s);
     return;
   }
   if (text.includes('args')) {

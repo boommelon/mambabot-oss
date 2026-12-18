@@ -2,6 +2,7 @@ import { lstat, mkdir, readlink, rm, symlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathTo } from './store.js';
 import { sanitizeChildEnv } from './proc.js';
+import { discoverAcpServiceTiers } from './vendor-caps.js';
 
 const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
 const EFFORT_RE = /^(.+)-(low|medium|high|xhigh|max)$/;
@@ -27,11 +28,32 @@ export function splitGeminiModelId(id) {
   return m ? { base: m[1], effort: m[2] } : { base: raw, effort: null };
 }
 
+/** Picks `effort` if supported, else nearest lower (then higher) effort in `EFFORT_ORDER`. */
+export function nearestGeminiEffort(effort, supported) {
+  if (!effort || !Array.isArray(supported) || !supported.length) return null;
+  if (supported.includes(effort)) return effort;
+  const idx = EFFORT_ORDER.indexOf(effort);
+  if (idx < 0) return null;
+  for (let i = idx - 1; i >= 0; i -= 1) if (supported.includes(EFFORT_ORDER[i])) return EFFORT_ORDER[i];
+  for (let i = idx + 1; i < EFFORT_ORDER.length; i += 1) if (supported.includes(EFFORT_ORDER[i])) return EFFORT_ORDER[i];
+  return null;
+}
+
+/** Projects a preferred default effort across a Gemini/Antigravity model catalog. */
+export function applyGeminiDefaultEffort(models, preferredEffort) {
+  if (!preferredEffort || !Array.isArray(models) || !models.length) return models || [];
+  return models.map((m) => {
+    if (!m?.efforts?.length) return m;
+    const next = nearestGeminiEffort(preferredEffort, m.efforts);
+    return next && next !== m.defaultEffort ? { ...m, defaultEffort: next } : m;
+  });
+}
+
 /**
  * Collapses flat `(model, effort)` ACP variants into clean base models with per-model `efforts`
  * and a `variants` lookup table, while keeping non-effort models (like Orchestrator) intact.
  */
-export function geminiModels(session, { blocked = new Set() } = {}) {
+export function geminiModels(session, { blocked = new Set(), defaultEffort: preferredEffort = null } = {}) {
   const avail = (session?.models?.availableModels || []).filter((m) => m.modelId && !blocked.has(m.modelId));
   const modelOpt = (session?.configOptions || []).find((o) => o?.id === 'model' && Array.isArray(o.options));
   const configBases = new Map((modelOpt?.options || []).filter((o) => o?.value).map((o) => [o.value, o.name || o.value]));
@@ -67,6 +89,7 @@ export function geminiModels(session, { blocked = new Set() } = {}) {
   }
 
   const currentSp = splitGeminiModelId(session?.models?.currentModelId || '');
+  const tierSpec = discoverAcpServiceTiers(session);
   const list = [];
   for (const base of order) {
     const g = groups.get(base);
@@ -74,7 +97,8 @@ export function geminiModels(session, { blocked = new Set() } = {}) {
     if (!efforts.length && !g.directId) continue;
     const vendor = VENDORS.find(([re]) => re.test(base))?.[1];
     const defaultEffort = efforts.length
-      ? ((currentSp.base === base && efforts.includes(currentSp.effort) && currentSp.effort)
+      ? (nearestGeminiEffort(preferredEffort, efforts)
+        || (currentSp.base === base && efforts.includes(currentSp.effort) && currentSp.effort)
         || (efforts.includes('high') ? 'high' : efforts[efforts.length - 1]))
       : null;
     list.push({
@@ -85,15 +109,17 @@ export function geminiModels(session, { blocked = new Set() } = {}) {
       efforts,
       ...(defaultEffort ? { defaultEffort } : {}),
       ...(efforts.length ? { variants: g.variants } : {}),
+      ...(tierSpec.serviceTiers.length ? { serviceTiers: tierSpec.serviceTiers, serviceTierConfigId: tierSpec.configId } : {}),
+      ...(tierSpec.defaultServiceTier ? { defaultServiceTier: tierSpec.defaultServiceTier } : {}),
     });
   }
   return [...list.filter((m) => isGeminiModel(m.value)), ...list.filter((m) => !isGeminiModel(m.value))];
 }
 
 /** Resolves `(model, effort)` (including legacy flat variant IDs) to an ACP `modelId`. */
-export function resolveGeminiSelection(models, availableModels, model, effort) {
+export function resolveGeminiSelection(models, availableModels, model, effort, { defaultEffort: preferredEffort = null } = {}) {
   const availIds = new Set((availableModels || []).map((x) => x.modelId));
-  const list = models?.length ? models : geminiModels({ models: { availableModels } });
+  const list = models?.length ? models : geminiModels({ models: { availableModels } }, { defaultEffort: preferredEffort });
   let info = list.find((m) => m.value === model) || null;
   let inferred = null;
   if (!info && model) {
@@ -110,7 +136,8 @@ export function resolveGeminiSelection(models, availableModels, model, effort) {
     return { model: sp.base || model, effort: effort || sp.effort || null, modelId: model };
   }
   if (!info) throw new Error('当前 Google 账号不支持所选模型');
-  const chosenEffort = effort || inferred || info.defaultEffort || info.efforts?.[0] || null;
+  const preferred = preferredEffort && info.efforts?.length ? nearestGeminiEffort(preferredEffort, info.efforts) : null;
+  const chosenEffort = effort || inferred || preferred || info.defaultEffort || info.efforts?.[0] || null;
   if (effort && info.efforts?.length && !info.efforts.includes(effort)) {
     throw new Error(`${info.displayName} 不支持这个推理强度`);
   }

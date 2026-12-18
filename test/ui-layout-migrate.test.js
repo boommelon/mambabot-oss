@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createUiAdapter, normalizeUiConfig } from '../src/ui-config.js';
-import { DEFAULT_LAYOUTS, SURFACE_IDS, SLOT_IDS, applyLayoutOps } from '../src/ui-layout-schema.js';
+import { DEFAULT_LAYOUTS, SURFACE_IDS, SLOT_IDS, WIDGET_IDS, applyLayoutOps } from '../src/ui-layout-schema.js';
 import { LAYOUT_VERSION, dedupeSurface, migrateLayout } from '../src/ui-layout-migrate.js';
 
 const it = (id, extra) => (extra ? { id, ...extra } : { id });
@@ -61,7 +61,7 @@ test('an old standard file still loads as the 标准 preset, with the new defaul
 
 test('a file already at the current layout version is left alone', async () => {
   const cfg = { ...normalizeUiConfig({ preset: 'standard' }), layout: { desktop: OLD_STANDARD, touch: OLD_STANDARD } };
-  const { ui } = await adapterWith({ schemaVersion: 2, layoutVersion: LAYOUT_VERSION, epoch: 'e2', rev: 7, config: cfg });
+  const { ui } = await adapterWith({ schemaVersion: 2, layoutVersion: LAYOUT_VERSION, epoch: 'e2', rev: 7, config: cfg, widgets: WIDGET_IDS });
   assert.deepEqual(ids(ui.get().layout.desktop.composer_plus), ids(OLD_STANDARD.composer_plus));
   assert.equal(ui.meta().rev, 7);
 });

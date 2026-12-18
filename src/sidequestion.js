@@ -153,8 +153,10 @@ export class SideQuestions {
     };
     conv.btw = [...(conv.btw || []), entry].slice(-MAX_PER_CHAT);
     const basePrompt = allowTools ? PROMPT_INSPECT : PROMPT_READONLY;
+    const kernelText = this.systemKernel?.(provider) || '';
     const system = [
       ...basePrompt,
+      ...(kernelText ? ['', kernelText] : []),
       ...(progress ? ['', '主任务当前这一轮还在进行，已经完成的进度如下：', progress] : []),
       ...(sideHistory ? ['', '同一旁路面板里前序的问答记录（供连续追问参考）：', sideHistory] : []),
     ].join('\n');

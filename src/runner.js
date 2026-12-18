@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { claudeEnv } from './claude-accounts.js';
+import { buildClaudeArgs } from './claude-args.js';
 import { eachLine, killProcessTree, managedSpawnOptions } from './proc.js';
 import { Checkpoint, localFailure } from './run-recovery.js';
+import { attachRunWatchdog, formatTimeoutError } from './run-watchdog.js';
 import { StreamTranslator, approvalDetail, clipError, decisionReason, summarizeTool, toolDiff } from './stream.js';
 import { GeminiRunner, splitGeminiModelId } from './gemini.js';
 import { ACP_ADAPTERS, runnerKey } from './acp-adapters.js';
@@ -36,6 +38,7 @@ export class RunManager {
     this.onRunEnd = null;
     this.beforeSave = null;
     this.handoffExtra = '';
+    this.systemKernel = null;
     this.memoryBrief = null;
     this.active = new Map();
     this.recent = new Map();
@@ -57,22 +60,16 @@ export class RunManager {
   }
 
   start(conv, message, content, {
-    model = '', effort = '', resume = null, runId = randomUUID(), extraArgs = [], permissionMode = 'manual',
+    model = '', effort = '', serviceTier = null, resume = null, runId = randomUUID(), extraArgs = [], permissionMode = 'manual',
     cwd = this.cfg.claudeCwd, project = null, mcpServers = [], provider = this.provider(),
     account = null, claudeDir = this.claudeDir(), geminiDir = undefined, geminiService = undefined, geminiAccount = undefined,
-    codexThread = null, compact = false, remote = null, timeoutSec = 0,
+    codexThread = null, compact = false, remote = null, timeoutSec = 0, stallTimeoutSec = 0,
   } = {}) {
-    const armTimeout = (run) => {
-      if (timeoutSec > 0 && run && !run.timeoutTimer) {
-        run.timeoutTimer = setTimeout(() => this.stop(conv.id, { timeout: true }), timeoutSec * 1000);
-        run.timeoutTimer.unref?.();
-      }
-      return run;
-    };
+    const armTimeout = (run) => attachRunWatchdog(this, run, { timeoutSec, stallTimeoutSec });
     const key = runnerKey(provider, this.cfg, remote);
     const backend = key === 'claude' && account && geminiAccount !== undefined ? 'gemini' : key;
     if (backend !== 'claude') return armTimeout(this[backend].start(conv, message, content, {
-      model, effort, runId, permissionMode, cwd, project, mcpServers, compact, remote, thread: codexThread, account, geminiDir, geminiService,
+      model, effort, serviceTier, runId, permissionMode, cwd, project, mcpServers, compact, remote, thread: codexThread, account, geminiDir, geminiService,
     }));
     message.provider = 'claude';
     if (account && !remote) message.account = account;
@@ -81,27 +78,12 @@ export class RunManager {
     if (this.shuttingDown) throw new Error('服务正在重启');
     const run = this.newRun({ id: runId, conv, msg: message, cwd, remote });
 
-    const args = [
-      // A remote computer runs its own `claude` (remote-runtimes.js), not this server's command.
-      ...(remote ? [] : this.cfg.claudePrefixArgs),
-      '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--include-partial-messages',
-      // Echoes each user message when Claude Code takes it in: the delivery signal for follow-ups.
-      '--replay-user-messages',
-      // Normal approval behaviour: anything that would prompt in a terminal is sent to the owner.
-      '--permission-mode', mode, '--permission-prompt-tool', 'stdio',
-      // Session-scoped cron dies with this one-reply process; scheduled work uses assistant-tasks.
-      '--disallowedTools', 'AskUserQuestion,CronCreate,CronDelete,CronList,ScheduleWakeup',
-      '--append-system-prompt', this.handoff(mode, cwd, project, 'claude', remote),
-    ];
-    if (resume?.sessionId) {
-      args.push('--resume', resume.sessionId);
-      if (resume.at) args.push('--resume-session-at', resume.at);
-      if (resume.fork) args.push('--fork-session');
-    }
-    if (model) args.push('--model', model);
-    if (effort) args.push('--effort', effort);
-    args.push(...extraArgs, ...(this.cliSettings?.claudeArgs({ window: run.translator.contextWindow || 0 }) || [])); // + CLI settings (cli-settings.js)
+    const args = buildClaudeArgs({
+      remote, prefixArgs: this.cfg.claudePrefixArgs, mode,
+      handoff: this.handoff(mode, cwd, project, 'claude', remote),
+      resume, model, effort, serviceTier, extraArgs,
+      cliSettings: this.cliSettings, contextWindow: run.translator.contextWindow || 0,
+    });
 
     const { claudeBin } = this.cfg;
     const env = remote ? null : claudeEnv(claudeDir);
@@ -119,9 +101,9 @@ export class RunManager {
   newRun({ id, conv, msg, cwd, remote = null }) {
     const run = {
       id, conv, msg, cwd, seq: 0, baseSeq: 0, offset: 0, events: [], listeners: new Set(),
-      approvals: new Map(), stopRequested: false, timedOut: false, finished: false, steering: false, stderr: '', killTimers: [],
+      approvals: new Map(), stopRequested: false, timedOut: false, timeoutInfo: null, finished: false, steering: false, stderr: '', killTimers: [],
       sent: new Set(), inputClosed: false, pendingStdin: [],
-      idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, timeoutTimer: null, remote,
+      idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, watchdog: null, remote,
     };
     run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
     const priorWin = [...(conv.messages || [])].reverse().find((m) => m.role === 'assistant' && m.claudeContext?.maxTokens)?.claudeContext.maxTokens || this.catalog?.contextWindowOf(msg.requested?.model, 'claude');
@@ -140,6 +122,7 @@ export class RunManager {
     eachLine(child.stdout, (line, bytes) => {
       if (run.detached) return;
       run.offset += bytes;
+      run.watchdog?.touch();
       if (line.trim()) this.onLine(run, line);
       if (run.conv.live?.due) this.store.scheduleSave(run.conv);
     });
@@ -159,7 +142,7 @@ export class RunManager {
       const down = state === 'down';
       if (run.finished || run.detached || down === Boolean(run.msg.link)) return;
       if (down) run.msg.link = { downAt: new Date().toISOString() };
-      else delete run.msg.link;
+      else { delete run.msg.link; run.watchdog?.touch(); }
       this.emit(run, { type: 'meta', link: run.msg.link || null });
       if (run.remote) this.stats?.note(down ? 'drop' : 'back', run.remote.host);
       this.log.info(`${down ? '连接断开，正在重连' : '连接已恢复'} conv=${run.conv.id} run=${run.id}${run.remote ? ` host=${run.remote.host}` : ''}`);
@@ -168,11 +151,12 @@ export class RunManager {
 
   /** System prompt addition for one run; `provider` drops the lines only Claude Code needs. */
   handoff(mode, cwd = this.cfg.claudeCwd, project = null, provider = 'claude', remote = null) {
+    const kernel = this.systemKernel?.(provider, project, remote) || '';
     const mem = this.memoryBrief?.(provider, project) || '';
     const extra = [this.handoffExtra, mem].filter(Boolean).join('\n\n');
     return buildHandoff({
       mode, cwd, project, provider, remote,
-      browserEnabled: this.cfg.browserEnabled, handoffExtra: extra,
+      browserEnabled: this.cfg.browserEnabled, systemKernel: kernel, handoffExtra: extra,
     });
   }
 
@@ -277,6 +261,7 @@ export class RunManager {
 
   emit(run, ev) {
     ev.seq = ++run.seq;
+    run.watchdog?.touch();
     run.events.push(ev);
     for (const listener of run.listeners) listener(ev);
     if (ev.type !== 'end') this.store.scheduleSave(run.conv);
@@ -422,6 +407,7 @@ export class RunManager {
     run.approvals.delete(approvalId);
     clearTimeout(a.timer);
     const part = run.msg.parts[a.index];
+    run.watchdog?.touch();
     part.state = { allow: 'allowed', allow_run: 'allowed_run', deny: 'denied' }[decision] || 'expired';
     run.translator.updatePart(a.index);
     this.onApprovalChange?.(run, approvalId, part);
@@ -445,12 +431,12 @@ export class RunManager {
     return this.resolveApproval(run, approvalId, ['allow', 'allow_run'].includes(decision) ? decision : 'deny');
   }
 
-  stop(convId, { timeout = false } = {}) {
+  stop(convId, { timeout = false, timeoutInfo = null } = {}) {
     const run = this.active.get(convId);
     if (!run || run.stopRequested || run.detached) return Boolean(run);
     run.stopRequested = true;
-    if (timeout) run.timedOut = true;
-    for (const id of [...run.approvals.keys()]) this.resolveApproval(run, id, 'deny');
+    if (timeout) { run.timedOut = true; run.timeoutInfo = timeoutInfo || null; }
+    for (const id of [...run.approvals.keys()]) this.resolveApproval(run, id, timeout ? 'expired' : 'deny');
     this.setStatus(run, 'stopping');
     this.terminate(run);
     return true;
@@ -475,7 +461,7 @@ export class RunManager {
     for (const id of [...run.approvals.keys()]) this.resolveApproval(run, id, 'expired', false);
     run.finished = true;
     clearTimeout(run.settleTimer);
-    clearTimeout(run.timeoutTimer);
+    run.watchdog?.dispose();
     delete msg.background;
     delete msg.link;
     delete conv.live;
@@ -505,7 +491,8 @@ export class RunManager {
     const runtime = run.remote ? `「${run.remote.name}」上的 ${base}` : base;
     if (run.timedOut) {
       status = 'error';
-      error = '任务运行超时已自动终止。';
+      error = formatTimeoutError(run.timeoutInfo);
+      if (run.timeoutInfo?.reason) msg.timeoutReason = run.timeoutInfo.reason;
     } else if (run.stopRequested) {
       status = 'stopped';
     } else if (run.terminated) {
@@ -589,6 +576,7 @@ export class RunManager {
   async letGo(run) {
     run.detached = true; // what it says from now on is left for the next server process
     clearTimeout(run.settleTimer);
+    run.watchdog?.dispose();
     for (const a of run.approvals.values()) clearTimeout(a.timer);
     await run.child.settled(LET_GO_MS);
     run.child.detach();

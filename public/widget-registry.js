@@ -41,6 +41,7 @@ export const WIDGET_DEFS = [
   { id: 'perm', label: '权限模式', short: '权限', icon: 'shield', category: 'composer', displayKind: 'state', allowedSlots: ALL, slash: ['perm'], keywords: ['权限', '放行', '自动判断', 'permission'] },
   { id: 'context', label: '上下文与花费', short: '上下文', icon: 'gauge', category: 'composer', displayKind: 'metric', allowedSlots: ALL, slash: ['status', 'context'], keywords: ['上下文', 'token', '花费', '窗口', 'context'] },
   { id: 'compact', label: '压缩上下文', short: '压缩', icon: 'collapse', category: 'composer', displayKind: 'action', runtimeFeature: 'compact', supportsRule: true, defaultWhen: 'conditional', defaultConditions: [{ fact: 'context_pct', op: '>=', value: 75 }, { fact: 'can_compact', op: '==', value: true }], allowedSlots: ALL, slash: ['compact'], keywords: ['压缩', '释放上下文', 'compact'] },
+  { id: 'handoff', label: '写交接文档', short: '交接', icon: 'file-text', category: 'composer', displayKind: 'action', allowedSlots: ALL, slash: ['handoff'], keywords: ['交接', '交接文档', '接手', '换号', '换模型', 'handoff'] },
   { id: 'model', label: '模型与推理强度', short: '模型', icon: 'sliders', category: 'composer', displayKind: 'state', allowedSlots: ALL, slash: ['model'], keywords: ['切换模型', '服务', 'model'] },
   { id: 'voice', label: '语音输入', short: '语音', icon: 'mic', category: 'composer', displayKind: 'action', allowedSlots: ALL, keywords: ['语音', '说话', '麦克风', 'voice', 'mic'] },
   { id: 'files', label: '文件与阅读器', short: '文件', icon: 'folder', category: 'panel', displayKind: 'action', module: 'files', allowedSlots: ALL, slash: ['files'], keywords: ['目录', '阅读器', 'files'] },
@@ -68,13 +69,13 @@ export const DEFAULT_LAYOUTS = {
   simple: {
     desktop: {
       composer_bar: [it('voice', { display: 'icon' })],
-      composer_plus: [it('upload'), it('slash'), it('context'), it('compact')],
+      composer_plus: [it('upload'), it('slash'), it('context'), it('compact'), it('handoff')],
       topbar_tools: [it('notify')],
       topbar_menu: [it('files')],
     },
     touch: {
       composer_bar: [it('voice', { display: 'icon' })],
-      composer_plus: [it('upload'), it('slash'), it('context'), it('compact')],
+      composer_plus: [it('upload'), it('slash'), it('context'), it('compact'), it('handoff')],
       topbar_tools: [it('notify')],
       topbar_menu: [it('files')],
     },
@@ -82,13 +83,13 @@ export const DEFAULT_LAYOUTS = {
   standard: {
     desktop: {
       composer_bar: [it('voice', { display: 'icon' })],
-      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact')],
+      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact'), it('handoff')],
       topbar_tools: [it('notify')],
       topbar_menu: [it('files'), it('terminal'), it('browser')],
     },
     touch: {
       composer_bar: [it('voice', { display: 'icon' })],
-      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact')],
+      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact'), it('handoff')],
       topbar_tools: [it('notify')],
       topbar_menu: [it('files'), it('terminal'), it('browser')],
     },
@@ -96,13 +97,13 @@ export const DEFAULT_LAYOUTS = {
   pro: {
     desktop: {
       composer_bar: [it('perm'), it('context'), it('compact'), it('voice', { display: 'icon' })],
-      composer_plus: [it('upload'), it('slash')],
+      composer_plus: [it('upload'), it('slash'), it('handoff')],
       topbar_tools: [it('files'), it('terminal'), it('browser'), it('side'), it('notify')],
       topbar_menu: [it('git'), it('tasks'), it('monitor')],
     },
     touch: {
       composer_bar: [it('context'), it('voice', { display: 'icon' })],
-      composer_plus: [it('upload'), it('slash'), it('perm'), it('compact'), it('side')],
+      composer_plus: [it('upload'), it('slash'), it('perm'), it('compact'), it('handoff'), it('side')],
       topbar_tools: [it('notify')],
       topbar_menu: [it('files'), it('terminal'), it('browser'), it('git')],
     },

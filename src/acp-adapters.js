@@ -23,7 +23,7 @@ export function runnerKey(provider, cfg, remote) {
 }
 export const adapterField = (key) => Object.fromEntries(ACP_ADAPTERS.map((a) => [a.id, a[key]]));
 export const ACP_FEATURES = Object.fromEntries(ACP_ADAPTERS.map(({ id }) => [
-  id, { compact: false, btw: false, context: false, commands: false },
+  id, { compact: false, btw: false, context: false, commands: true, liveSteer: false },
 ]));
 
 export function acpConfig(env) {

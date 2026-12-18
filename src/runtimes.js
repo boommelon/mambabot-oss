@@ -74,7 +74,7 @@ const TOOLS_HANDOFF = [
     + '3. 仅当所有者明确要求开发新代码功能，或核查 get_platform_capabilities 确认注册表中确实不存在该底层控件/能力时，才如实说明限制并询问是否需要代码开发。\n'
     + '4. 若所有者对刚改完的布局不满意，立即调用 undo_ui_config 回退；回复中简短说明改动内容、受影响端型（桌面/手机）及网页上可直接点「撤销」。',
   '本机行为洞察与主动自迭代：MambaBot 在本机记录零隐私泄露的界面交互习惯；当所有者点击优化提醒、或询问“按我的习惯帮我改进/看看哪些功能没用上”时，调用 get_behavior_insights 结合真实统计给出具体建议，采纳后调用 update_ui_config 实时生效，并用 acknowledge_behavior_suggestion 记录已采纳或忽略，避免重复打扰。',
-  '共享协作记忆与定时蒸馏：MambaBot 内置跨设备与多 AI 厂商（Claude / Codex / Antigravity / 外部 MCP CLI）共享的协作记忆中心，并定期蒸馏近期对话与用户问题。需回忆跨会话/跨端上下文时调用 memory_search / memory_read / memory_distill_status；所有者要求长期记住偏好、项目决策或做记忆蒸馏提炼时调用 memory_upsert（可传 baseRev 防并发覆盖、supersedes 替代过期旧卡）。',
+  '共享协作 Wiki 记忆与常驻思维内核：MambaBot 将 L0 常驻思维内核（system_kernel_get / system_kernel_upsert_block / system_kernel_toggle）与 L2 共享 Wiki 记忆库（memory_search 支持 BM25 + [[wikilink]] 1-hop 图谱扩展、memory_read 返回出链/反向链接、memory_upsert 支持 baseRev 与 supersedes、memory_lint 体检断链/重复/过时、memory_distill_status）分开管理；所有者调整常驻原则时改思维内核，记录事实/项目决策/避坑时写 Wiki 记忆卡。',
   '用 SSH 往所有者的电脑传几 MB 以上的文件时，用 sftp -R 2 -B 16384，不要用 scp：那台电脑的聊天和传文件共用一条隧道，scp 会把它占满，别的对话会连不上。',
   '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
 ];
@@ -115,16 +115,24 @@ export function remoteNote(remote, project = null) {
   ].filter(Boolean);
 }
 
-export function buildHandoff({ mode, cwd, project = null, provider = 'claude', remote = null, browserEnabled = false, handoffExtra = '' }) {
+const REMOTE_WIN_HANDOFF_CAP = 22000;
+
+export function buildHandoff({ mode, cwd, project = null, provider = 'claude', remote = null, browserEnabled = false, systemKernel = '', handoffExtra = '' }) {
+  const kernelPart = systemKernel ? [systemKernel] : [];
   if (remote) {
-    return [
-      ...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []), ...remoteNote(remote, project),
-      ...(handoffExtra ? [handoffExtra] : []), MODE_NOTE[mode],
-    ].join('\n');
+    const head = [...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []), ...remoteNote(remote, project), ...kernelPart].join('\n');
+    const tail = MODE_NOTE[mode];
+    let extra = handoffExtra || '';
+    if (remote.os === 'windows' && extra && head.length + extra.length + tail.length + 4 > REMOTE_WIN_HANDOFF_CAP) {
+      const keep = Math.max(0, REMOTE_WIN_HANDOFF_CAP - head.length - tail.length - 32);
+      extra = keep > 64 ? `${extra.slice(0, keep)}\n…（超出 Windows 命令行上限，已保留常驻思维内核并截断尾部上下文）` : '';
+    }
+    return [head, ...(extra ? [extra] : []), tail].filter(Boolean).join('\n');
   }
   return [
     ...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []),
     projectNote(project, cwd),
+    ...kernelPart,
     ...(browserEnabled ? BROWSER_HANDOFF : []), ...TOOLS_HANDOFF,
     ...(handoffExtra ? [handoffExtra] : []), MODE_NOTE[mode],
   ].join('\n');

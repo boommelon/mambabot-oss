@@ -58,3 +58,28 @@
 .w-slot-btn[data-widget-id="voice"].is-active .ico { animation: voice-listen 1.2s ease-in-out infinite; }
 @keyframes voice-listen { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .w-slot-btn[data-widget-id="voice"].is-active .ico { animation: none; } }
+
+/* --- Dynamic service tier badge (Fast mode) & vendor slash palette badges --- */
+.model-btn-tier {
+  flex: none;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tier-box { margin-top: 8px; }
+@media (min-width: 769px) {
+  .model-pop { max-height: min(84vh, 760px); }
+}
+.slash-badge.is-skill {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.slash-badge.is-vendor {
+  background: var(--surface-2);
+  color: var(--text-3);
+}

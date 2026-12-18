@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="/cli-settings.css">
   <link rel="stylesheet" href="/offline.css">
   <link rel="stylesheet" href="/rich.css">
+  <link rel="stylesheet" href="/handoff-doc.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -151,6 +152,7 @@
         <button id="model-btn" type="button" class="model-btn" aria-haspopup="dialog" aria-controls="model-pop" aria-expanded="false">
           <span id="model-btn-name" class="model-btn-name">选择模型</span>
           <span id="model-btn-effort" class="model-btn-effort"></span>
+          <span id="model-btn-tier" class="model-btn-tier" hidden></span>
           <span class="model-btn-caret" data-icon="chevron-down" aria-hidden="true"></span>
         </button>
         <button id="proj-chip" type="button" class="proj-chip" hidden><span data-icon="folder" aria-hidden="true"></span><span id="proj-chip-name" class="proj-chip-name"></span></button>
@@ -379,6 +381,13 @@
       </div>
       <div id="effort-seg" class="seg" role="radiogroup" aria-labelledby="effort-label"></div>
     </div>
+    <div id="tier-box" class="effort-box tier-box" hidden>
+      <div class="effort-head">
+        <span id="tier-label" class="pop-sub">速度档位</span>
+        <span id="tier-hint" class="effort-hint"></span>
+      </div>
+      <div id="tier-seg" class="seg" role="radiogroup" aria-labelledby="tier-label"></div>
+    </div>
     <p id="model-timing" class="model-timing" hidden></p>
   </div>
 
@@ -505,6 +514,13 @@
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>
     <div id="status-body" class="sheet-body"></div>
+  </dialog>
+  <dialog id="handoff-dialog" class="dialog sheet ho-sheet" aria-labelledby="handoff-title">
+    <div class="sheet-head">
+      <h2 id="handoff-title" class="dialog-title">交接文档</h2>
+      <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
+    </div>
+    <div id="handoff-body" class="sheet-body"></div>
   </dialog>
   <dialog id="project-config-dialog" class="dialog sheet" aria-labelledby="project-config-title">
     <div class="sheet-head">

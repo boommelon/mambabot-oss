@@ -10,12 +10,16 @@ import { localDate } from './planner.js';
 import { UI_TOOLS, UI_TOOL_NAMES, uiToolCall } from './ui-mcp.js';
 import { UiConfigError } from './ui-config.js';
 import { BEHAVIOR_TOOLS, BEHAVIOR_TOOL_NAMES, behaviorToolCall } from './behavior.js';
-import { MEMORY_TOOLS, MEMORY_TOOL_NAMES } from './memory-hub.js';
-import { DISTILL_TOOL } from './memory-distill.js';
 import { FAILOVER_TOOLS, FAILOVER_TOOL_NAMES } from './failover-tools.js';
 import { SNIPPET_TOOLS, SNIPPET_TOOL_NAMES, snippetToolCall } from './snippets.js';
 import { APP_VERSION } from './version.js';
 import { CLI_SETTINGS_TOOLS, CLI_SETTINGS_TOOL_NAMES, cliSettingsToolCall } from './cli-settings-mcp.js';
+import { PROJECT_TOOLS, PROJECT_TOOL_NAMES, projectToolCall } from './projects-mcp.js';
+import {
+  DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC,
+  MAX_STALL_TIMEOUT_SEC, MAX_TASK_TIMEOUT_SEC,
+  MIN_STALL_TIMEOUT_SEC, MIN_TASK_TIMEOUT_SEC,
+} from './run-watchdog.js';
 
 // Scheduled tasks owned by this app. Claude Code's own CronCreate lives only as long as one
 // CLI process, and every web reply is its own short-lived process, so tasks are kept here:
@@ -114,6 +118,7 @@ export function describeCron(expr) {
 
 const MAX_TASKS = 50;
 const TICK_MS = 20 * 1000;
+const LEGACY_DEFAULT_TIMEOUT_SEC = 600; // the only timeout before v0.25 (see load())
 const LATE_GIVE_UP_MS = 30 * 60 * 1000;
 const clipStr = (v, n) => String(v ?? '').trim().slice(0, n);
 
@@ -142,6 +147,12 @@ export class TaskScheduler {
     const now = this.now();
     for (const t of this.tasks) {
       t.projectId ??= null;
+      // Before the stall watchdog, create() wrote the old 600 s default into every task, so a
+      // 600 there is the default rather than a choice: such tasks move to the new defaults.
+      if (t.stallTimeoutSec === undefined) {
+        if (t.timeoutSec === LEGACY_DEFAULT_TIMEOUT_SEC) delete t.timeoutSec;
+        t.stallTimeoutSec = DEFAULT_STALL_TIMEOUT_SEC;
+      }
       if (this.missingProject(t)) t.enabled = false;
       if (t.scheduleKind === 'once') {
         t.nextRunAt = t.enabled && t.runAt && Date.parse(t.runAt) > now.getTime() ? t.runAt : null;
@@ -173,6 +184,8 @@ export class TaskScheduler {
   list(projectId = undefined) {
     return this.tasks.filter((t) => projectId === undefined || (t.projectId ?? null) === projectId).map((t) => ({
       ...t,
+      timeoutSec: t.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
+      stallTimeoutSec: t.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
       ...(this.missingProject(t) ? { missingProject: true } : {}),
       scheduleText: t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
       stats: this.runLog.statsForTask(t.id),
@@ -238,8 +251,17 @@ export class TaskScheduler {
     }
     if (input.timeoutSec !== undefined) {
       const sec = Math.round(Number(input.timeoutSec));
-      if (!Number.isFinite(sec) || sec < 60 || sec > 3600) throw new Error('任务超时需在 60–3600 秒之间');
+      if (!Number.isFinite(sec) || sec < MIN_TASK_TIMEOUT_SEC || sec > MAX_TASK_TIMEOUT_SEC) {
+        throw new Error(`任务最长运行上限需在 ${MIN_TASK_TIMEOUT_SEC}–${MAX_TASK_TIMEOUT_SEC} 秒之间`);
+      }
       out.timeoutSec = sec;
+    }
+    if (input.stallTimeoutSec !== undefined) {
+      const sec = Math.round(Number(input.stallTimeoutSec));
+      if (!Number.isFinite(sec) || (sec !== 0 && (sec < MIN_STALL_TIMEOUT_SEC || sec > MAX_STALL_TIMEOUT_SEC))) {
+        throw new Error(`无响应超时需为 0（关闭）或在 ${MIN_STALL_TIMEOUT_SEC}–${MAX_STALL_TIMEOUT_SEC} 秒之间`);
+      }
+      out.stallTimeoutSec = sec;
     }
     if (input.notifyMode !== undefined) {
       const nm = String(input.notifyMode);
@@ -297,7 +319,9 @@ export class TaskScheduler {
       ...(fields.machine ? { machine: fields.machine } : {}),
       model: fields.model ?? null, effort: fields.effort ?? null,
       projectId: fields.projectId ?? null, permissionMode: fields.permissionMode ?? 'inherit',
-      timeoutSec: fields.timeoutSec ?? 600, notifyMode: fields.notifyMode ?? 'on_error',
+      timeoutSec: fields.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
+      stallTimeoutSec: fields.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
+      notifyMode: fields.notifyMode ?? 'on_error',
       target: fields.target ?? 'new', conversationId: null, createdBy, createdAt: now, updatedAt: now,
       lastRunAt: null, lastStatus: null, lastError: null, lastConversationId: null, nextRunAt: null,
     };
@@ -429,7 +453,10 @@ const view = (t) => ({
   id: t.id, name: t.name, scheduleKind: t.scheduleKind || 'cron', cron: t.cron, runAt: t.runAt || null,
   schedule: t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
   prompt: t.prompt, enabled: t.enabled, projectId: t.projectId || null,
-  permissionMode: t.permissionMode || 'inherit', timeoutSec: t.timeoutSec || 600, notifyMode: t.notifyMode || 'on_error',
+  permissionMode: t.permissionMode || 'inherit',
+  timeoutSec: t.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
+  stallTimeoutSec: t.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
+  notifyMode: t.notifyMode || 'on_error',
   runtime: runtimeId(t.provider || 'claude', t.account, t.machine), model: t.model, effort: t.effort, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
   lastStatus: t.lastStatus, lastError: t.lastError, stats: t.stats || null,
 });
@@ -493,7 +520,8 @@ export class TaskMcp {
         if (this.ui?.behavior && BEHAVIOR_TOOL_NAMES.has(name)) return behaviorToolCall(this.ui.behavior, name, args);
         if (this.snippets && SNIPPET_TOOL_NAMES.has(name)) return snippetToolCall(this.snippets, name, args);
         if (this.cliSettings && CLI_SETTINGS_TOOL_NAMES.has(name)) return cliSettingsToolCall(this.cliSettings, name, args);
-        if (this.memory && (MEMORY_TOOL_NAMES.has(name) || name === DISTILL_TOOL.name)) {
+        if (this.projects && PROJECT_TOOL_NAMES.has(name)) return projectToolCall(this.projects, name, args, runId);
+        if (this.memory && this.memory.mcpToolNames().has(name)) {
           return this.memory.mcpCall(name, args, this.runtimeOf(runId));
         }
         throw new Error(`未知工具 ${name}`);
@@ -511,14 +539,15 @@ export class TaskMcp {
           protocolVersion: msg.params?.protocolVersion || '2025-06-18',
           capabilities: { tools: {} },
           serverInfo: { name: TASK_SERVER, version: APP_VERSION },
-          instructions: '所有者在 MambaBot 网页里的定时任务、待办清单、实时界面布局定制、本机习惯洞察与共享协作记忆工具。定时任务用 *_scheduled_task（勿用 CronCreate/crontab）；待办用 *_todo；任何界面控件摆位、排序、隐藏、分端显示、展示条件与全局偏好定制，必须使用实时运行时工具 get_platform_capabilities / get_ui_config / edit_ui_layout / update_ui_config / undo_ui_config / reset_ui_config（毫秒级 SSE 实时生效且支持一键撤销，严禁改为编辑网页源码）；本机习惯洞察用 get_behavior_insights / acknowledge_behavior_suggestion；「额度用完时自动换用」（额度用完、登录失效或电脑连不上时换下一个 AI 服务继续）用 get_failover_chain / set_failover_chain；所有者说「把这段存成模板」时用 save_prompt_template 存为常用 Prompt 模板（list_prompt_templates / delete_prompt_template 查看与删除）；各 AI CLI 自己的设置（自动压缩、压缩时机、默认推理强度等）用 get_cli_settings / set_cli_setting。',
+          instructions: '所有者在 MambaBot 网页里的定时任务、待办清单、工作空间管理、实时界面布局定制、本机习惯洞察与共享协作记忆工具。定时任务用 *_scheduled_task（勿用 CronCreate/crontab）；待办用 *_todo；工作空间（项目）用 list_projects / create_project / update_project；任何界面控件摆位、排序、隐藏、分端显示、展示条件与全局偏好定制，必须使用实时运行时工具 get_platform_capabilities / get_ui_config / edit_ui_layout / update_ui_config / undo_ui_config / reset_ui_config（毫秒级 SSE 实时生效且支持一键撤销，严禁改为编辑网页源码）；本机习惯洞察用 get_behavior_insights / acknowledge_behavior_suggestion；「额度用完时自动换用」（额度用完、登录失效或电脑连不上时换下一个 AI 服务继续）用 get_failover_chain / set_failover_chain；所有者说「把这段存成模板」时用 save_prompt_template 存为常用 Prompt 模板（list_prompt_templates / delete_prompt_template 查看与删除）；各 AI CLI 自己的设置（自动压缩、压缩时机、默认推理强度等）用 get_cli_settings / set_cli_setting。',
         })];
       case 'ping': return [200, reply({})];
       case 'tools/list': return [200, reply({ tools: [
         ...SCHEDULED_TASK_TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.planner?.enabled ? PLANNER_TOOLS : []),
         ...(this.ui ? UI_TOOLS : []), ...(this.failover ? FAILOVER_TOOLS : []),
-        ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? [...MEMORY_TOOLS, DISTILL_TOOL] : []), ...(this.snippets ? SNIPPET_TOOLS : []),
+        ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? this.memory.mcpTools() : []), ...(this.snippets ? SNIPPET_TOOLS : []),
         ...(this.cliSettings ? CLI_SETTINGS_TOOLS : []),
+        ...(this.projects ? PROJECT_TOOLS : []),
         ...(this.extensions?.skillTools?.(runId) || []),
       ] })];
       case 'tools/call':

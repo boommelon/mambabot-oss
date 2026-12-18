@@ -7,11 +7,19 @@ import crypto from 'node:crypto';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
-import { buildHandoffBriefWithMeta, resolveConflictOp, scoreMemoryCard } from './memory-ops.js';
+import { buildHandoffBriefWithMeta, resolveConflictOp } from './memory-ops.js';
+import {
+  WikiSearchIndex, buildWikiGraph, lintWikiCards, searchWikiCards, searchWikiCardsAsync,
+} from './memory-wiki.js';
+import {
+  MEMORY_KINDS, MEMORY_LINT_TOOL, MEMORY_SCOPES, MEMORY_STATUSES,
+  MEMORY_TOOLS, MEMORY_TOOL_NAMES, memoryToolCall,
+} from './memory-mcp.js';
 
-export const MEMORY_KINDS = ['profile', 'project', 'lesson', 'distilled', 'shared'];
-export const MEMORY_SCOPES = ['shared', 'private'];
-export const MEMORY_STATUSES = ['active', 'candidate', 'archived'];
+export {
+  MEMORY_KINDS, MEMORY_LINT_TOOL, MEMORY_SCOPES, MEMORY_STATUSES,
+  MEMORY_TOOLS, MEMORY_TOOL_NAMES, memoryToolCall,
+};
 export const DISTILL_DAYS_OPTIONS = [0, 1, 3, 7, 14];
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -103,7 +111,14 @@ export class MemoryHub {
     this.cards = new Map();
     this.tokens = [];
     this.oplog = [];
+    this.wikiIndex = new WikiSearchIndex();
+    this.semanticProvider = null;
     this.writeChain = Promise.resolve();
+  }
+
+  /** Registers an optional pluggable semantic embedding retrieval provider (async fn). */
+  setSemanticProvider(fn) {
+    this.semanticProvider = typeof fn === 'function' ? fn : null;
   }
 
   async load() {
@@ -188,17 +203,34 @@ export class MemoryHub {
     return c;
   }
 
-  search(query, { kind = null, projectId = null, limit = 12, external = false } = {}) {
-    const q = String(query || '').trim();
+  graph({ external = false, includeArchived = false } = {}) {
+    return buildWikiGraph(this.list({ external, includeArchived }));
+  }
+
+  cardLinks(id, { external = false } = {}) {
+    return this.graph({ external }).linksOf(id);
+  }
+
+  lint({ external = false, oversizeBytes = 6144, staleDays = 45 } = {}) {
+    return lintWikiCards(this.list({ external, includeArchived: false }), { nowMs: this.now(), oversizeBytes, staleDays });
+  }
+
+  searchDetailed(query, { kind = null, projectId = null, limit = 12, external = false, wikiGraph = true } = {}) {
     const pool = this.list({ kind, external }).filter((c) => !projectId || !c.projectId || c.projectId === projectId);
-    if (!q) return pool.slice(0, limit);
-    const scored = [];
-    for (const c of pool) {
-      const score = scoreMemoryCard(c, q);
-      if (score > 0) scored.push({ card: c, score });
-    }
-    scored.sort((a, b) => b.score - a.score || Date.parse(b.card.updatedAt) - Date.parse(a.card.updatedAt));
-    return scored.slice(0, Math.max(1, Math.min(30, limit))).map((x) => x.card);
+    return searchWikiCards(pool, query, { limit, wikiGraph, index: this.wikiIndex });
+  }
+
+  /** Synchronous search contract (returns Card[], preserving compatibility with sync callers). */
+  search(query, opts = {}) {
+    return this.searchDetailed(query, opts).map((x) => x.card);
+  }
+
+  /** Async hybrid search combining BM25F + 1-hop Wiki graph + optional pluggable semantic provider. */
+  async searchAsync(query, { kind = null, projectId = null, limit = 12, external = false, wikiGraph = true } = {}) {
+    const pool = this.list({ kind, external }).filter((c) => !projectId || !c.projectId || c.projectId === projectId);
+    return searchWikiCardsAsync(pool, query, {
+      limit, wikiGraph, index: this.wikiIndex, semanticProvider: this.semanticProvider,
+    });
   }
 
   /** Creates or updates a memory card with optimistic concurrency (`baseRev`) and full provenance. */
@@ -482,85 +514,5 @@ export class MemoryHub {
     hit.lastUsedAt = new Date(this.now()).toISOString();
     this.saveTokens().catch(() => {});
     return hit;
-  }
-}
-
-/* ---------------- MCP tools shared by internal agents & external peer CLIs ---------------- */
-
-export const MEMORY_TOOLS = [
-  {
-    name: 'memory_list',
-    description: '列出 MambaBot 共享协作记忆中心的记忆卡索引（支持按类型/状态筛选，跨设备与跨 Claude/Codex/Antigravity 共享）。',
-    inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: MEMORY_KINDS }, status: { type: 'string', enum: MEMORY_STATUSES } }, additionalProperties: false },
-  },
-  {
-    name: 'memory_read',
-    description: '按 id 读取某张共享记忆卡的完整 Markdown 正文、来源溯源与修订版本。',
-    inputSchema: { type: 'object', properties: { id: { type: 'string', description: '记忆卡 id' } }, required: ['id'], additionalProperties: false },
-  },
-  {
-    name: 'memory_search',
-    description: '按关键词搜索跨设备/跨厂商共享记忆卡（匹配标题、标签、正文）。',
-    inputSchema: { type: 'object', properties: { query: { type: 'string', description: '搜索关键词' }, kind: { type: 'string', enum: MEMORY_KINDS }, limit: { type: 'number' } }, required: ['query'], additionalProperties: false },
-  },
-  {
-    name: 'memory_upsert',
-    description: '新建或更新一张共享协作记忆卡（支持乐观锁 baseRev 防覆盖、supersedes 替代过期旧卡与跨设备同步）。仅在所有者要求记住偏好/决策/经验，或执行对话记忆蒸馏时调用。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', description: '短英文 slug，如 owner-preferences、project-foo' },
-        title: { type: 'string' }, kind: { type: 'string', enum: MEMORY_KINDS },
-        scope: { type: 'string', enum: MEMORY_SCOPES }, status: { type: 'string', enum: ['active', 'candidate'] },
-        pinned: { type: 'boolean' }, tags: { type: 'array', items: { type: 'string' } }, links: { type: 'array', items: { type: 'string' } },
-        body: { type: 'string', description: '精炼的 Markdown 内容' },
-        baseRev: { type: 'string', description: '可选：更新时传入上次读到的 rev 防并发覆盖' },
-        supersedes: { type: 'string', description: '可选：被本卡替代并归档的旧记忆卡 id' },
-      },
-      required: ['title', 'body'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'memory_archive',
-    description: '归档一张不再适用的记忆卡（软归档，保留记录防误删）。',
-    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
-  },
-];
-
-export const MEMORY_TOOL_NAMES = new Set(MEMORY_TOOLS.map((t) => t.name));
-
-export async function memoryToolCall(hub, name, args = {}, ctx = {}) {
-  const external = Boolean(ctx.external);
-  switch (name) {
-    case 'memory_list':
-      return {
-        nodeId: hub.nodeId,
-        cards: hub.list({ kind: args.kind, status: args.status, external }).map((c) => ({
-          id: c.id, title: c.title, kind: c.kind, scope: c.scope, status: c.status,
-          pinned: c.pinned, tags: c.tags, rev: c.rev, version: c.version, updatedAt: c.updatedAt,
-          provenance: c.provenance,
-        })),
-      };
-    case 'memory_read': {
-      const c = hub.get(args.id, { external });
-      if (!c) throw new MemoryError(404, `未找到记忆卡：${args.id}`);
-      return c;
-    }
-    case 'memory_search':
-      return {
-        cards: hub.search(args.query, { kind: args.kind, limit: args.limit, external }).map((c) => ({
-          id: c.id, title: c.title, kind: c.kind, scope: c.scope, pinned: c.pinned,
-          tags: c.tags, rev: c.rev, updatedAt: c.updatedAt, excerpt: c.body.slice(0, 320),
-        })),
-      };
-    case 'memory_upsert':
-      if (ctx.readOnly) throw new MemoryError(403, '该接入令牌为只读权限');
-      return hub.upsert(args, ctx);
-    case 'memory_archive':
-      if (ctx.readOnly) throw new MemoryError(403, '该接入令牌为只读权限');
-      return hub.archive(args.id, ctx);
-    default:
-      throw new MemoryError(400, `未知记忆工具：${name}`);
   }
 }

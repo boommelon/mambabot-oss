@@ -23,7 +23,7 @@ export function longPasteLimit() {
 
 export function setLongPasteLimit(value) {
   const n = clampLongPasteLimit(value);
-  localStorage.setItem(STORAGE_KEY, String(n));
+  try { localStorage.setItem(STORAGE_KEY, String(n)); } catch { /* private mode */ }
   return n;
 }
 

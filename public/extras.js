@@ -338,8 +338,10 @@ const WEB_COMMANDS = [
   { name: 'clear', description: '开始新对话（网页端每个对话上下文独立）', run: () => h.newChat() },
   { name: 'model', description: '选择模型和推理强度', run: () => h.openModelPop() },
   { name: 'effort', description: '调整推理强度', run: () => h.openModelPop() },
+  { name: 'fast', argumentHint: '[on|off]', description: '切换当前模型的 ⚡ Fast 快速模式', when: () => Boolean(h.currentSel?.()?.info?.serviceTiers?.length), run: () => h.toggleFastMode?.() },
   { name: 'btw', argumentHint: '<问题>', description: '旁路提问：在右侧“提问”面板马上回答，不打断当前任务', needs: 'btw', mod: 'side', run: () => h.setComposer('/btw ') },
   { name: 'compact', description: '压缩当前对话上下文，释放空间', needs: 'compact', run: () => h.sendCommand('/compact') },
+  { name: 'handoff', argumentHint: '[主题]', description: '一键让当前 AI 写交接文档存到项目目录，方便换对话/换号/换模型接手', run: () => h.openHandoff?.() },
   { name: 'status', description: '查看当前对话上下文占用和花费', run: () => openStatus() },
   { name: 'context', description: '同 /status：上下文占用明细', needs: 'context', run: () => openStatus() },
   { name: 'cost', description: '同 /status：本对话花费', run: () => openStatus() },
@@ -370,51 +372,83 @@ const WEB_COMMANDS = [
   { name: 'upload', description: '上传文件或图片', run: () => h.pickFiles() },
 ];
 
-const HIDDEN = new Set([
-  'color', 'focus', 'heapdump', 'config', 'autocompact', 'reload-plugins', 'reload-skills', 'auto-mode-setup',
-  'agents', 'extra-usage', 'usage-credits', 'output-style', 'mcp', 'fast', 'loop', 'schedule', 'ultrareview',
-  'workflow-launch-exec', 'remote-workflow', 'import', 'heap',
+// Strictly terminal-only commands that cannot work in a headless web stream.
+// Everything else reported dynamically by the active CLI (Claude / Codex / Antigravity / ACP) passes through.
+const TUI_ONLY = new Set([
+  'color', 'focus', 'theme', 'vim', 'terminal-setup', 'statusline', 'keybindings',
+  'heapdump', 'heap', 'exit', 'quit', 'login', 'logout', 'loop', 'schedule',
 ]);
 
-const palette = { cli: null, cliFor: null, loading: false, items: [], active: 0, open: false };
+const SOURCE_LABEL = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', 'gemini-cli': 'Gemini CLI' };
+const palette = { cli: null, cliFor: null, cliAt: 0, loading: false, items: [], active: 0, open: false };
+
+export function invalidateCommands() {
+  palette.cli = null;
+  palette.cliFor = null;
+  palette.cliAt = 0;
+}
 
 async function loadCommands() {
   const rt = h.currentRuntime()?.id || '';
-  if ((palette.cli && palette.cliFor === rt) || palette.loading) return;
+  const fresh = palette.cli !== null && palette.cliFor === rt && (palette.cli.length > 0 || Date.now() - palette.cliAt < 15000);
+  if (fresh || palette.loading) return;
   palette.loading = true;
   try {
-    palette.cli = (await h.api(`/api/commands${rt ? `?runtime=${encodeURIComponent(rt)}` : ''}`)).commands;
-  } catch { palette.cli = []; } finally {
+    const data = await h.api(`/api/commands${rt ? `?runtime=${encodeURIComponent(rt)}` : ''}`);
+    palette.cli = Array.isArray(data?.commands) ? data.commands : [];
+    palette.cliAt = data?.loading ? 0 : Date.now();
+  } catch {
+    palette.cli = [];
+    palette.cliAt = 0;
+  } finally {
     palette.cliFor = rt;
     palette.loading = false;
     updatePalette();
   }
 }
 
-function allCommands() {
+const CORE_CHAT_CMDS = new Set(['fast', 'model', 'effort', 'btw', 'compact', 'handoff', 'status']);
+
+function allCommands(prefixFilter = '/') {
   const features = h.currentRuntime()?.features;
   // Never hide "/" commands just because a widget was moved out of a visual slot;
   // only filter by real server/runtime capabilities so every tool stays 100% reachable.
-  const webCommands = WEB_COMMANDS.filter((c) => (!c.needs || !features || features[c.needs]) && (!c.mod || isModuleAvailable(c.mod)));
+  const webCommands = prefixFilter === '$' ? []
+    : WEB_COMMANDS.filter((c) => (!c.needs || !features || features[c.needs]) && (!c.mod || isModuleAvailable(c.mod)) && (!c.when || c.when()));
   const web = new Set(WEB_COMMANDS.map((c) => c.name));
-  const cli = (palette.cli || []).filter((c) => !HIDDEN.has(c.name) && !web.has(c.name));
-  return [...webCommands.map((c) => ({ ...c, web: true })), ...cli];
+  const cli = (palette.cli || []).filter((c) => {
+    const pfx = c.prefix || '/';
+    if (prefixFilter === '$' && pfx !== '$') return false;
+    return !TUI_ONLY.has(c.name) && !(pfx === '/' && web.has(c.name));
+  });
+  const coreWeb = webCommands.filter((c) => CORE_CHAT_CMDS.has(c.name)).map((c) => ({ ...c, web: true, prefix: '/' }));
+  const navWeb = webCommands.filter((c) => !CORE_CHAT_CMDS.has(c.name)).map((c) => ({ ...c, web: true, prefix: '/' }));
+  return [...coreWeb, ...cli, ...navWeb];
 }
 
 function query() {
-  const m = h.input().value.match(/^\/([\w:.-]*)$/);
-  return m ? m[1].toLowerCase() : null;
+  const v = h.input().value;
+  const slash = v.match(/^\/([\w:.-]*)$/);
+  if (slash) return { prefix: '/', q: slash[1].toLowerCase() };
+  const dollar = v.match(/^\$([a-zA-Z][\w:.-]*)?$/);
+  if (dollar && (h.currentRuntime()?.provider === 'codex' || (palette.cli || []).some((c) => c.prefix === '$'))) {
+    return { prefix: '$', q: (dollar[1] || '').toLowerCase() };
+  }
+  return null;
 }
 
 function updatePalette() {
-  const q = query();
+  const match = query();
   const sq = snippetQuery(h.input().value);
   const pop = $('slash-pop');
-  if (q === null && sq === null) { closePalette(); return; }
-  if (!palette.cli || palette.cliFor !== (h.currentRuntime()?.id || '')) loadCommands();
-  const all = q === null ? [] : allCommands();
+  if (match === null && sq === null) { closePalette(); return; }
+  const rtId = h.currentRuntime()?.id || '';
+  const stale = palette.cli === null || palette.cliFor !== rtId || (!palette.cli.length && Date.now() - palette.cliAt >= 15000);
+  if (stale) loadCommands();
+  const q = match?.q ?? '';
+  const all = match === null ? [] : allCommands(match.prefix);
   const starts = all.filter((c) => c.name.toLowerCase().startsWith(q));
-  const contains = all.filter((c) => !c.name.toLowerCase().startsWith(q) && (c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q)));
+  const contains = all.filter((c) => !c.name.toLowerCase().startsWith(q) && (c.name.toLowerCase().includes(q) || (c.description || '').toLowerCase().includes(q)));
   palette.items = [...(sq === null ? [] : slashSnippetRows(sq, () => palette.open && updatePalette())), ...starts, ...contains].slice(0, 40);
   palette.active = Math.min(palette.active, Math.max(0, palette.items.length - 1));
   pop.replaceChildren();
@@ -425,10 +459,13 @@ function updatePalette() {
     opt.setAttribute('role', 'option');
     opt.setAttribute('aria-selected', String(i === palette.active));
     const top = el('div', 'slash-top');
-    top.append(el('span', 'slash-name', `/${c.name}`));
+    const prefix = c.prefix || '/';
+    top.append(el('span', 'slash-name', `${prefix}${c.name}`));
     if (c.argumentHint) top.append(el('span', 'slash-hint', c.argumentHint));
     if (c.web) top.append(el('span', 'slash-badge', c.badge || '网页'));
-    opt.append(top, el('div', 'slash-desc', c.description));
+    else if (c.kind === 'skill') top.append(el('span', 'slash-badge is-skill', '技能'));
+    else if (c.source) top.append(el('span', 'slash-badge is-vendor', SOURCE_LABEL[c.source] || c.source));
+    opt.append(top, el('div', 'slash-desc', c.description || ''));
     opt.addEventListener('mousedown', (e) => e.preventDefault());
     opt.addEventListener('click', () => choose(i));
     pop.append(opt);
@@ -453,7 +490,7 @@ function choose(i) {
   if (!c) return;
   closePalette();
   if (c.web) { h.setComposer(''); c.run(); }
-  else h.setComposer(`/${c.name} `);
+  else h.setComposer(`${c.prefix || '/'}${c.name} `);
 }
 
 function onKeydown(e) {

@@ -182,6 +182,11 @@ export function createChatActions({
     if (ev.action === 'delete' && ev.id) {
       state.conversations = state.conversations.filter((c) => c.id !== ev.id);
       state.pinnedConvs = (state.pinnedConvs || []).filter((c) => c.id !== ev.id);
+      if (state.projectConvs) {
+        for (const [pid, list] of state.projectConvs.entries()) {
+          if (list.some((c) => c.id === ev.id)) state.projectConvs.set(pid, list.filter((c) => c.id !== ev.id));
+        }
+      }
       renderList();
       return;
     }

@@ -1,7 +1,25 @@
 // L3 Memory Card Detail view, Card Editor, and single-CLI Connect snippet switcher.
 // Extracted from memory.js to keep both modules concise (< 320 lines) and strictly acyclic.
 import { el } from './dom.js';
+import { icon } from './icons.js';
 import { drillGroup, drillRow } from './drilldown.js';
+
+const DISTILL_CADENCE = [['1', '每天'], ['3', '每 3 天'], ['7', '每周'], ['0', '仅手动']];
+
+function segControl(options, current, label, onPick) {
+  const seg = el('div', 'seg');
+  seg.setAttribute('role', 'radiogroup');
+  seg.setAttribute('aria-label', label);
+  for (const [val, text] of options) {
+    const b = el('button', '', text);
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(val === current));
+    b.addEventListener('click', () => { if (val !== current) onPick(val); });
+    seg.append(b);
+  }
+  return seg;
+}
 
 export const KIND_META = {
   profile: { label: '偏好画像', desc: '长期协作偏好与习惯' },
@@ -85,6 +103,8 @@ export function buildCardDetail(c, acts) {
   card.append(btnRow);
   wrap.append(card);
 
+  if (acts.wikiLinksNode) wrap.append(acts.wikiLinksNode);
+
   const snaps = (c.history || []).filter((x) => x.body);
   if (snaps.length) {
     wrap.append(drillGroup(`历史版本快照 (${snaps.length})`, snaps.map((ver) => {
@@ -102,7 +122,7 @@ export function buildCardDetail(c, acts) {
   return wrap;
 }
 
-export function buildCardEditor(card, { onSave, onCancel }) {
+export function buildCardEditor(card, { onSave, onCancel, prefillSlug = '' }) {
   const form = el('form', 'mem-editor');
 
   const row1 = el('div', 'mem-form-grid');
@@ -113,7 +133,7 @@ export function buildCardEditor(card, { onSave, onCancel }) {
 
   const idIn = el('input');
   idIn.placeholder = '英文 slug（可选，如 owner-profile）';
-  idIn.value = card?.id || '';
+  idIn.value = card?.id || prefillSlug || '';
   if (card) idIn.disabled = true;
   row1.append(titleIn, idIn);
 
@@ -139,7 +159,7 @@ export function buildCardEditor(card, { onSave, onCancel }) {
 
   const bodyIn = el('textarea');
   bodyIn.rows = 8;
-  bodyIn.placeholder = '支持 Markdown；写清楚稳定事实、决策或避坑经验，切勿写入密码或私钥。';
+  bodyIn.placeholder = '支持 Markdown 与 [[slug]] 双向链接；写清楚稳定事实、项目决策或避坑经验，切勿写入密码或私钥。';
   bodyIn.value = card?.body || '';
   bodyIn.required = true;
 
@@ -231,4 +251,111 @@ export function buildCliConnectBox(ep, sampleTok, copyText) {
   };
   renderSnip();
   return snWrap;
+}
+
+export function buildDistillTab({ mem, distill, busyAction }, acts) {
+  const st = distill || {};
+  const box = el('div', 'mem-panel');
+  box.append(
+    el('h4', 'mem-sec-h', '对话与用户问题定时蒸馏'),
+    el('p', 'sheet-muted', '扫描近 14 天对话提炼高频偏好与工作脉络（自动脱敏，不改原对话）。'),
+  );
+  const ctrl = el('div', 'mem-cadence');
+  ctrl.append(
+    el('span', 'ui-field-label', '自动蒸馏周期'),
+    segControl(DISTILL_CADENCE, String(mem?.distillDays ?? 3), '对话自动蒸馏周期', (v) => acts.setCadence(Number(v))),
+  );
+  box.append(ctrl);
+
+  const ls = st.lastStats;
+  const meta = el('div', 'mem-stats-box');
+  meta.append(
+    el('div', '', `上次蒸馏：${fmtMemTime(st.lastRunIso)}（累计 ${st.totalRuns || 0} 次）`),
+    el('div', 'sheet-muted', ls ? `扫描 ${ls.conversationsScanned} 对话 / ${ls.totalUserTurns} 条提问` : '尚未执行过蒸馏'),
+  );
+  box.append(meta);
+
+  const actsRow = el('div', 'mem-act-row');
+  const runBtn = el('button', 'btn btn-primary btn-sm');
+  runBtn.type = 'button';
+  runBtn.disabled = busyAction;
+  runBtn.append(icon('refresh', 14), el('span', '', busyAction ? '蒸馏中…' : '立即蒸馏'));
+  runBtn.addEventListener('click', () => acts.runDistill());
+
+  const aiBtn = el('button', 'btn btn-ghost btn-sm');
+  aiBtn.type = 'button';
+  aiBtn.append(icon('sparkles', 14), el('span', '', 'AI 深度蒸馏'));
+  aiBtn.addEventListener('click', () => acts.askAiDistill());
+
+  const impBtn = el('button', 'link-btn', '导入本机卡片');
+  impBtn.type = 'button';
+  impBtn.addEventListener('click', () => acts.importLocal());
+
+  actsRow.append(runBtn, aiBtn, impBtn);
+  box.append(actsRow);
+  return box;
+}
+
+export function buildConnectTab({ data, mintedToken, copyText }, acts) {
+  const wrap = el('div', 'mem-list');
+  const ep = data?.endpoints || { mcp: `${location.origin}/api/memory/mcp`, sync: `${location.origin}/api/memory/sync`, bridge: `${location.origin}/api/memory/bridge.mjs` };
+  const sampleTok = mintedToken?.token || '<你的接入令牌>';
+
+  const intro = el('div', 'mem-panel');
+  intro.append(
+    el('h4', 'mem-sec-h', `跨端令牌（节点 ${data?.stats?.nodeId || 'local'}）`),
+    el('p', 'sheet-muted', '为外部电脑或 CLI 签发可吊销令牌，仅同步“跨端共享”Wiki 卡片（常驻思维内核仅限本机管理）。'),
+  );
+
+  const form = el('form', 'mem-token-form');
+  const nameIn = el('input');
+  nameIn.placeholder = '设备或 CLI 名称';
+  nameIn.required = true;
+  const vendorSel = el('select');
+  for (const [v, t] of [['claude', 'Claude Code'], ['codex', 'Codex CLI'], ['gemini', 'Antigravity'], ['cursor', 'Cursor / IDE'], ['peer', '节点同步']]) {
+    const o = el('option', '', t); o.value = v; vendorSel.append(o);
+  }
+  const rwSel = el('select');
+  for (const [v, t] of [['rw', '可读写'], ['ro', '只读']]) {
+    const o = el('option', '', t); o.value = v; rwSel.append(o);
+  }
+  const addBtn = el('button', 'btn btn-primary btn-sm', '生成令牌');
+  addBtn.type = 'submit';
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    addBtn.disabled = true;
+    const ok = await acts.createToken({ name: nameIn.value.trim(), vendor: vendorSel.value, write: rwSel.value === 'rw' });
+    if (ok) nameIn.value = '';
+    else addBtn.disabled = false;
+  });
+  form.append(nameIn, vendorSel, rwSel, addBtn);
+  intro.append(form);
+
+  if (mintedToken) {
+    const banner = el('div', 'mem-token-once');
+    banner.append(el('strong', '', `新令牌（${mintedToken.record.name}）— 仅展示一次：`), el('code', '', mintedToken.token));
+    const cp = el('button', 'btn btn-ghost btn-sm', '复制令牌');
+    cp.type = 'button';
+    cp.addEventListener('click', () => copyText(mintedToken.token, '令牌已复制'));
+    banner.append(cp);
+    intro.append(banner);
+  }
+
+  const toks = data?.tokens || [];
+  if (toks.length) {
+    const ul = el('div', 'mem-tok-list');
+    for (const t of toks) {
+      const row = el('div', 'mem-tok-row');
+      const info = el('div', 'mem-tok-info');
+      info.append(el('strong', '', `${t.name}（${t.vendor}）`), el('span', 'sheet-muted', `${t.prefix}… · 最近 ${fmtMemTime(t.lastUsedAt)}`));
+      const rev = el('button', 'link-btn danger', '吊销');
+      rev.type = 'button';
+      rev.addEventListener('click', () => acts.revokeToken(t));
+      row.append(info, rev);
+      ul.append(row);
+    }
+    intro.append(ul);
+  }
+  wrap.append(intro, buildCliConnectBox(ep, sampleTok, copyText));
+  return wrap;
 }

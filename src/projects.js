@@ -3,7 +3,8 @@ import { homedir } from 'node:os';
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
-import { HIDDEN_DIRS, SECRET_FILE, secretParts, within } from './hostfiles.js';
+import { HIDDEN_DIRS, SECRET_FILE, hostDeniedDirs, secretParts, within } from './hostfiles.js';
+import { resolveUserPath } from './path-resolve.js';
 import { buildPreview, previewPart, typeOf } from './preview.js';
 
 // A project is a directory on the server. Chats created in it run Claude with that directory
@@ -38,8 +39,16 @@ export class ProjectStore {
     this.cfg = cfg;
     this.file = join(cfg.dataDir, 'projects.json');
     this.items = [];
-    // Locations that must never become (or sit inside) a browsable project root.
-    this.guarded = [cfg.configDir, cfg.dataDir, join(homedir(), '.ssh'), join(homedir(), '.claude')];
+    this.queue = Promise.resolve();
+    this.guardedSig = null;
+    this.guardedCache = null;
+  }
+
+  /** Serializes mutating operations so parallel MCP/HTTP creates never race on slugs or disk writes. */
+  serialize(fn) {
+    const run = this.queue.catch(() => {}).then(fn);
+    this.queue = run.catch(() => {});
+    return run;
   }
 
   async load() {
@@ -68,39 +77,57 @@ export class ProjectStore {
    * the caller) still gets a new folder here: Claude runs in it, with the project's CLAUDE.md
    * and memory, and works on the remote files over SSH.
    */
-  async create({ name: rawName, dir: rawDir, remote = null }) {
-    const name = projectName(rawName);
-    let dir;
-    if (rawDir && String(rawDir).trim() && !remote) {
-      const given = String(rawDir).trim().replace(/^~(?=$|\/)/, homedir());
-      if (!isAbsolute(given)) throw new FileError(400, '已有目录需要填写绝对路径');
-      try {
-        dir = await realpath(given);
-      } catch {
-        throw new FileError(400, `目录不存在：${given}`);
+  async create({ name: rawName, dir: rawDir, remote = null, pinned = false }) {
+    return this.serialize(async () => {
+      const name = projectName(rawName);
+      let dir;
+      if (rawDir && String(rawDir).trim() && !remote) {
+        const given = String(rawDir).trim().replace(/^~(?=$|\/)/, homedir());
+        if (!isAbsolute(given)) throw new FileError(400, '已有目录需要填写绝对路径');
+        try {
+          dir = await realpath(given);
+        } catch {
+          throw new FileError(400, `目录不存在：${given}`);
+        }
+        if (!(await stat(dir)).isDirectory()) throw new FileError(400, '这个路径不是目录');
+      } else {
+        const base = join(this.cfg.claudeCwd, 'projects');
+        dir = join(base, dirSlug(name));
+        for (let n = 2; this.items.some((p) => p.dir === dir); n += 1) dir = join(base, `${dirSlug(name)}-${n}`);
+        await mkdir(dir, { recursive: true });
+        dir = await realpath(dir);
       }
-      if (!(await stat(dir)).isDirectory()) throw new FileError(400, '这个路径不是目录');
-    } else {
-      const base = join(this.cfg.claudeCwd, 'projects');
-      dir = join(base, dirSlug(name));
-      for (let n = 2; this.items.some((p) => p.dir === dir); n += 1) dir = join(base, `${dirSlug(name)}-${n}`);
-      await mkdir(dir, { recursive: true });
-      dir = await realpath(dir);
-    }
-    await this.checkRoot(dir);
-    if (this.items.some((p) => p.dir === dir)) throw new FileError(409, '已经有项目使用这个目录');
-    const project = { id: randomUUID(), name, dir, createdAt: new Date().toISOString(), ...(remote ? { remote } : {}) };
-    this.items.push(project);
-    await this.save();
-    return project;
+      await this.checkRoot(dir);
+      if (this.items.some((p) => p.dir === dir)) throw new FileError(409, '已经有项目使用这个目录');
+      const project = {
+        id: randomUUID(), name, dir, createdAt: new Date().toISOString(),
+        ...(remote ? { remote } : {}),
+        ...(pinned ? { pinned: true } : {}),
+      };
+      this.items.push(project);
+      await this.save();
+      return project;
+    });
   }
 
   async guardedReal() {
-    this.guardedCache ||= await Promise.all(this.guarded.map((g) => realpath(g).catch(() => resolve(g))));
+    const dirs = hostDeniedDirs(this.cfg);
+    const sig = dirs.join('\0');
+    if (sig !== this.guardedSig || !this.guardedCache) {
+      this.guardedSig = sig;
+      const resolved = await Promise.all(dirs.map(async (g) => {
+        const r = await realpath(g).catch(() => resolve(g));
+        return r === resolve(g) ? [r] : [r, resolve(g)];
+      }));
+      this.guardedCache = [...new Set(resolved.flat())];
+    }
     return this.guardedCache;
   }
 
   async checkRoot(dir) {
+    if (secretParts(dir.split(sep).filter(Boolean))) {
+      throw new FileError(400, '这个目录包含登录凭据或隐藏敏感数据，不能作为项目目录');
+    }
     if ((await this.guardedReal()).some((g) => within(g, dir) || within(dir, g))) {
       throw new FileError(400, '这个目录包含登录凭据或服务数据，不能作为项目目录');
     }
@@ -108,14 +135,16 @@ export class ProjectStore {
 
   /** Name and/or pinned state; fields left out stay as they are. */
   async update(id, { name, pinned } = {}) {
-    const project = this.get(id);
-    if (!project) throw new FileError(404, '项目不存在');
-    if (name !== undefined) project.name = projectName(name);
-    if (pinned !== undefined) {
-      if (pinned) project.pinned = true; else delete project.pinned;
-    }
-    await this.save();
-    return project;
+    return this.serialize(async () => {
+      const project = this.get(id);
+      if (!project) throw new FileError(404, '项目不存在');
+      if (name !== undefined) project.name = projectName(name);
+      if (pinned !== undefined) {
+        if (pinned) project.pinned = true; else delete project.pinned;
+      }
+      await this.save();
+      return project;
+    });
   }
 
   /**
@@ -123,20 +152,24 @@ export class ProjectStore {
    * place after them. Pinned projects still come first in `list()`.
    */
   async reorder(ids) {
-    if (!Array.isArray(ids)) throw new FileError(400, '缺少项目顺序');
-    const rank = new Map(ids.map((id, i) => [String(id), i]));
-    const pos = (p, i) => (rank.has(p.id) ? rank.get(p.id) : ids.length + i);
-    this.items = this.items.map((p, i) => [p, pos(p, i)]).sort((a, b) => a[1] - b[1]).map(([p]) => p);
-    await this.save();
+    return this.serialize(async () => {
+      if (!Array.isArray(ids)) throw new FileError(400, '缺少项目顺序');
+      const rank = new Map(ids.map((id, i) => [String(id), i]));
+      const pos = (p, i) => (rank.has(p.id) ? rank.get(p.id) : ids.length + i);
+      this.items = this.items.map((p, i) => [p, pos(p, i)]).sort((a, b) => a[1] - b[1]).map(([p]) => p);
+      await this.save();
+    });
   }
 
   /** The directory itself stays on disk. */
   async remove(id) {
-    const before = this.items.length;
-    this.items = this.items.filter((p) => p.id !== id);
-    if (this.items.length === before) return false;
-    await this.save();
-    return true;
+    return this.serialize(async () => {
+      const before = this.items.length;
+      this.items = this.items.filter((p) => p.id !== id);
+      if (this.items.length === before) return false;
+      await this.save();
+      return true;
+    });
   }
 
   /** Directory a file panel browses: a project's, or the default working directory. */
@@ -153,22 +186,22 @@ export class ProjectStore {
    */
   async locate(key, raw = '') {
     const root = await realpath(this.rootDir(key)).catch(() => { throw new FileError(404, '项目目录不存在'); });
-    const text = String(raw || '').trim().replace(/^~(?=$|\/)/, homedir());
-    const joined = isAbsolute(text) ? resolve(text) : resolve(root, text);
-    if (!within(joined, root)) throw new FileError(403, '只能查看项目目录里的文件');
-    let real;
-    try {
-      real = await realpath(joined);
-    } catch {
-      throw new FileError(404, '文件不存在');
-    }
-    if (!within(real, root)) throw new FileError(403, '只能查看项目目录里的文件');
+    const guarded = await this.guardedReal();
+    const real = await resolveUserPath(raw, {
+      base: root,
+      root,
+      allowEmpty: true,
+      notFoundMessage: '文件不存在',
+      onError: (status, message) => new FileError(status, message),
+      checkReal: async (resolved) => {
+        const rel = relative(root, resolved);
+        const parts = rel ? rel.split(sep) : [];
+        if (secretParts(parts)) throw new FileError(403, '这个文件可能含有凭据，不能在网页上查看');
+        if (guarded.some((g) => within(resolved, g))) throw new FileError(403, '这个文件可能含有凭据，不能在网页上查看');
+      },
+    });
     const rel = relative(root, real);
     const parts = rel ? rel.split(sep) : [];
-    if (secretParts(parts)) {
-      throw new FileError(403, '这个文件可能含有凭据，不能在网页上查看');
-    }
-    if ((await this.guardedReal()).some((g) => within(real, g))) throw new FileError(403, '这个文件可能含有凭据，不能在网页上查看');
     return { root, real, rel: parts.join('/') };
   }
 

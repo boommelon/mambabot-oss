@@ -39,6 +39,7 @@ import { wireRunHooks, wireTaskNotices } from './run-hooks.js';
 import { conversationSummary } from './conversation-view.js';
 import { COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
 import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
+import { createGeminiAccountRoutes } from './routes-gemini-accounts.js';
 import { createPanelRoutes } from './routes-panels.js';
 import { CENTER_PATH, createCenterRoutes } from './routes-center.js';
 import { MEMORY_API_PATH, MEMORY_EXTERNAL_PATH, createMemoryRoutes } from './routes-memory.js';
@@ -61,6 +62,7 @@ import { Failover } from './failover.js';
 import { QuotaWatch } from './quota-watch.js';
 import { ECOSYSTEM_PATH, createEcosystemRoutes } from './routes-ecosystem.js';
 import { SNIPPETS_PATH, createSnippetRoutes } from './routes-snippets.js';
+import { HANDOFF_DOC_PATH, createHandoffDocRoutes } from './routes-handoff.js';
 import { CLI_PATH, createCliRoutes } from './routes-cli.js';
 import { sendFile, typeOf } from './preview.js';
 
@@ -161,7 +163,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     isBusy: (id) => [...runs.active.values()].some((r) => idOfRuntime(r.conv?.settings) === id),
   });
   clis.schedule();
-  const cliRoutes = await createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp });
+  const cliRoutes = await createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp, events });
   const fileOps = createFileOpsRoutes({ projects, machines });
   scheduler.onChange = () => events.emit('tasks', { tasks: scheduler.list() });
   wireTaskNotices({ scheduler, browser, store, notifications });
@@ -175,15 +177,15 @@ export async function createApp(cfg = loadConfig(), log = console) {
   });
   await versionService.load({ hasPriorInstall: Boolean(rawPrefs), legacySeen, legacyDismissed });
   if (cfg.autoCheckServices !== false) versionService.scheduleBackgroundCheck();
-  const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events });
+  const audit = new AuditLog(cfg.dataDir);
+  await audit.load();
+  const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events, audit });
   const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts: rt.remoteHosts, linkStats, getMemorySummary: memory.summary, events, scheduler });
   const projectConfig = new ProjectConfigStore(cfg.dataDir);
   await projectConfig.init();
   const checkpoints = new CheckpointStore(cfg.dataDir);
   const policy = new PolicyStore(cfg.dataDir);
   await policy.load();
-  const audit = new AuditLog(cfg.dataDir);
-  await audit.load();
   const pty = new PtySessionManager({ log });
   const devices = new DeviceRegistry({
     dataDir: cfg.dataDir, machines, remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs, monitor, linkStats, notifications,
@@ -200,7 +202,17 @@ export async function createApp(cfg = loadConfig(), log = console) {
   taskMcp.ui = ui;
   taskMcp.memory = memory;
   const snippets = await createSnippetRoutes({ cfg });
+  const handoffDocs = await createHandoffDocRoutes({ cfg, projects });
   taskMcp.snippets = snippets.store;
+  taskMcp.projects = {
+    projects, machines, store, runs, defaultDir: cfg.claudeCwd,
+    currentProjectIdOf: (runId) => [...runs.active.values()].find((r) => r.id === runId)?.conv?.projectId || null,
+    onChange: (action, project) => {
+      log.info(`MCP ${action === 'create' ? '新建' : '更新'}项目 ${project.name} -> ${project.dir}`);
+      events.emit('projects', { action, projectId: project.id });
+    },
+  };
+  runs.systemKernel = (prov, proj) => memory.kernelPrompt(prov, proj?.id || null);
   runs.memoryBrief = (prov, proj) => [
     memory.handoffBrief(prov, proj?.id || null),
     projectConfig.getCachedContext(proj?.id || null),
@@ -212,6 +224,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (store.get(conv.id) === conv) store.saveNow(conv).catch((err) => log.error('保存对话失败', conv.id, err.message));
   };
   side.claudeDir = rt.claudeDir;
+  side.systemKernel = (prov) => memory.kernelPrompt(prov, null);
   const cwdOf = (conv) => conv.cwd || cfg.claudeCwd;
   const terminal = new TerminalManager({ cfg, log });
   const shares = new ShareStore(cfg.dataDir);
@@ -232,7 +245,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
         await writeJsonAtomic(prefsPath, prefs);
       }
     },
-    terminal, browser, uploads, hostFiles, remoteImages, cwdOf,
+    terminal, browser, uploads, hostFiles, remoteImages, cwdOf, events,
   });
 
   const meterOf = (conv, leafId = conv.leafId, optsOnly = false) => {
@@ -273,6 +286,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   scheduler.start();
 
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${cfg.cookieSecure ? '; Secure' : ''}`;
+  const geminiAccountRoutes = createGeminiAccountRoutes({ cfg, rt });
   const accounts = createAccountRoutes({
     cfg, log, sessions, catalog, configured: rt.configured, gemini: rt.gemini, geminiBrand: rt.geminiBrand,
     geminiService: rt.geminiService, visibleGeminiAccounts: rt.visibleGeminiAccounts,
@@ -320,6 +334,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (SECURITY_PATH.test(path)) return securityRoutes.api(req, res, url, method);
     if (ECOSYSTEM_PATH.test(path)) return ecosystemRoutes.api(req, res, url, method);
     if (SNIPPETS_PATH.test(path)) return snippets.api(req, res, url, method);
+    if (HANDOFF_DOC_PATH.test(path)) return handoffDocs.api(req, res, url, method);
     if (CLI_PATH.test(path)) return cliRoutes.api(req, res, url, method);
     if (PTY_PATH.test(path)) return ptyRoutes.api(req, res, url, method);
     if (path === '/api/conversations') {
@@ -331,7 +346,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const modelsPayload = () => ({
       ...catalog.publicList(), prefs: rt.prefsView(), runtimes: rt.runtimeList(), defaultRuntime: idOfRuntime(rt.defaultRuntime()),
       uiConfig: ui.get(), uiMeta: ui.meta(), lifecycle: ui.lifecycle(), version: versionService.summary(),
-      serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(center.planner?.enabled), monitor: cfg.monitorEnabled !== false },
+      serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(center.planner?.enabled), monitor: cfg.monitorEnabled !== false, geminiLogin: rt.geminiLogin.supported() },
     });
     if (path === '/api/models' && method === 'GET') {
       if (cfg.remoteProbe !== false) rt.remoteSvcs.refreshStale();
@@ -356,7 +371,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (checkService && method === 'POST') return accounts.checkProvider(req, res, checkService[1]);
     if (path === '/api/account-links' && method === 'GET') return sendJson(res, 200, { links: cfg.accountLinks || [] });
     if (path === '/api/claude-accounts' && method === 'GET') return accounts.claudeAccountsApi(res);
-    if (path === '/api/gemini-accounts' && method === 'GET') return accounts.geminiAccountsApi(res);
+    if (path.startsWith('/api/gemini-accounts') && await geminiAccountRoutes(req, res, path, method)) return;
     if (path === '/api/account' && method === 'GET') return accounts.accountApi(res, url);
     if (path === '/api/account/reset-credit' && method === 'POST') return accounts.resetCredit(req, res);
     if (path === '/api/commands' && method === 'GET') return accounts.commandsApi(res, url);

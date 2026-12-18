@@ -10,6 +10,7 @@ import { el } from './dom.js';
 import { getVersionState, hasVersionBadge, onVersionChange, versionBadgeText } from './version.js';
 import { getCachedUsageGlance, onUsageCacheChange, prefetchGlances } from './usage.js';
 import { getLifecycle, onLifecycleChange } from './ui-prefs.js';
+import { onBehaviorInsightsChange, pickActiveNudge } from './behavior.js';
 
 const $ = (id) => document.getElementById(id);
 const QUOTA_EVERY_MS = 10 * 60 * 1000;
@@ -33,6 +34,7 @@ function statusLine() {
   const ver = getVersionState();
   if (ver?.updateAvailable) return { text: versionBadgeText(ver), tone: 'warn' };
   if (hasVersionBadge(ver)) return { text: versionBadgeText(ver), tone: 'accent' };
+  if (pickActiveNudge()) return { text: '有界面优化建议', tone: 'accent' };
   return null;
 }
 
@@ -88,6 +90,7 @@ export function initSidebarFooter(hooks) {
   onVersionChange(renderAccountTrigger);
   onUsageCacheChange(renderAccountTrigger);
   onLifecycleChange(renderAccountTrigger);
+  onBehaviorInsightsChange(renderAccountTrigger);
   setInterval(() => refreshQuota(), QUOTA_EVERY_MS);
   document.addEventListener('visibilitychange', () => refreshQuota());
   renderAccountTrigger();

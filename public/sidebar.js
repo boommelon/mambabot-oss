@@ -7,6 +7,8 @@ import { icon } from './icons.js';
 import { el, iconButton } from './dom.js';
 import { checkMachine } from './machines.js';
 import { makeSortable } from './sortable.js';
+import { getUiConfig } from './ui-prefs.js';
+import { createProjectFoldStore, selectVisibleProjectChats } from './sidebar-collapse.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -29,6 +31,7 @@ let store;
 let hooks = {};
 let sorter = null;
 let renderLater = false; // a re-render asked for during a drag, done when it ends
+let foldStore = null;
 
 const LIST_PAGE = 40;
 // Without a search or filter the main list holds ungrouped active chats; projects list their own.
@@ -254,8 +257,31 @@ function projectSection() {
       nli.append(nb);
       sub.append(nli);
       const chats = state.projectConvs.get(p.id);
-      if (!chats) sub.append(el('li', 'conv-empty', '加载中…'));
-      else for (const c of chats) sub.append(convRow(c));
+      if (!chats) {
+        sub.append(el('li', 'conv-empty', '加载中…'));
+      } else {
+        const limit = getUiConfig().sidebar?.projectChatLimit ?? 5;
+        const { visible, hiddenCount, expandable, expanded } = selectVisibleProjectChats(chats, {
+          limit,
+          expanded: Boolean(foldStore?.isExpanded(p.id)),
+          activeConvId: state.conv?.id || null,
+          selectedIds: batchMode ? selectedIds : null,
+        });
+        for (const c of visible) sub.append(convRow(c));
+        if (expandable) {
+          const fli = el('li', 'proj-fold-li');
+          const fb = el('button', 'proj-fold-toggle');
+          fb.type = 'button';
+          fb.dataset.project = p.id;
+          fb.setAttribute('aria-expanded', String(expanded));
+          fb.append(
+            icon(expanded ? 'chevron-up' : 'chevron-down', 14),
+            el('span', '', expanded ? '收起更早的对话' : `展开更多（还有 ${hiddenCount} 个）`),
+          );
+          fli.append(fb);
+          sub.append(fli);
+        }
+      }
       li.append(sub);
     }
     (p.pinned ? pinned : ul).append(li);
@@ -411,6 +437,7 @@ async function removeProject(p) {
   try {
     await api(`/api/projects/${p.id}`, { method: 'DELETE' });
     state.openProjects.delete(p.id);
+    foldStore?.prune(p.id);
     saveOpenProjects();
     if (state.draftProject === p.id) state.draftProject = null;
     if (state.conv?.projectId === p.id) state.conv.projectId = null;
@@ -492,6 +519,7 @@ async function dropChat(list, ids, { id, from }) {
 export function initSidebar(h) {
   ({ state, api, toast, showBanner, updateChrome, store } = h);
   hooks = h;
+  foldStore = createProjectFoldStore(store);
   sorter = makeSortable(ui.groups, {
     handle: '.proj-item, [data-sort-group] .conv-item',
     scroller: document.querySelector('.conv-nav'),
@@ -510,6 +538,14 @@ export function initSidebar(h) {
     if (pmore) { projectMenu(pmore, pmore.dataset.project); return; }
     const pnew = e.target.closest('.proj-new');
     if (pnew) { hooks.newChat(pnew.dataset.project); return; }
+    const pfold = e.target.closest('.proj-fold-toggle');
+    if (pfold) {
+      const pid = pfold.dataset.project;
+      foldStore?.toggle(pid);
+      renderList();
+      ui.groups.querySelector(`.proj-fold-toggle[data-project="${CSS.escape(pid)}"]`)?.focus();
+      return;
+    }
     const pitem = e.target.closest('.proj-item');
     if (pitem) { toggleProject(pitem.dataset.project); return; }
     const more = e.target.closest('.conv-more');

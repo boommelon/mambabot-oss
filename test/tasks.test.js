@@ -174,9 +174,11 @@ test('Claude can manage tasks through the per-run MCP endpoint only', async () =
     'get_platform_capabilities', 'get_ui_config', 'edit_ui_layout', 'update_ui_config', 'undo_ui_config', 'reset_ui_config',
     'get_failover_chain', 'set_failover_chain',
     'get_behavior_insights', 'acknowledge_behavior_suggestion', 'clear_behavior_data',
-    'memory_list', 'memory_read', 'memory_search', 'memory_upsert', 'memory_archive', 'memory_distill_status',
+    'memory_list', 'memory_read', 'memory_search', 'memory_upsert', 'memory_archive', 'memory_lint', 'memory_distill_status',
+    'system_kernel_get', 'system_kernel_upsert_block', 'system_kernel_toggle',
     'list_prompt_templates', 'save_prompt_template', 'delete_prompt_template',
     'get_cli_settings', 'set_cli_setting',
+    'list_projects', 'create_project', 'update_project',
   ]);
 
   const call = (id, name, args) => mcp({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }, token);

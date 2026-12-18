@@ -15,8 +15,10 @@ export class AcpClient {
     Object.assign(this, { cwd, servers, onUpdate, onRequest, adapter, diagnostics });
     this.pending = new Map();
     this.serial = 0;
-    this.promptId = null;
+    this.activePrompts = [];
     this.promptEnd = null;
+    this.availableCommands = null;
+    this._commandsWaiters = [];
     this.child = child || launchAcp(cfg, { cwd, dir: geminiDir || cfg.geminiDir, bypass, start, runId, adapter, remoteSpawn });
     this.child.stdin.on('error', () => this.fail());
     this.child.stderr.resume();
@@ -25,6 +27,31 @@ export class AcpClient {
     eachLine(this.child.stdout, (line, bytes) => { if (onBytes(bytes)) this.onLine(line); }, {
       max: MAX_LINE,
       onTooLong: () => { this.fail('invalid'); this.close(); },
+    });
+  }
+
+  get promptId() { return this.activePrompts.at(-1) ?? null; }
+  set promptId(v) { this.activePrompts = v == null ? [] : [v]; }
+
+  noteAvailableCommands(list) {
+    if (!Array.isArray(list)) return;
+    this.availableCommands = list;
+    for (const resolve of this._commandsWaiters.splice(0)) resolve(list);
+  }
+
+  /** Waits briefly for ACP `available_commands_update` (0ms if already received before session/new returned). */
+  waitForCommands(ms = 400) {
+    if (this.availableCommands !== null) return Promise.resolve(this.availableCommands);
+    if (this.closed || this.exited || this.failure) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const done = (val) => { clearTimeout(timer); resolve(val); };
+      const timer = setTimeout(() => {
+        const idx = this._commandsWaiters.indexOf(done);
+        if (idx >= 0) this._commandsWaiters.splice(idx, 1);
+        resolve(this.availableCommands);
+      }, ms);
+      timer.unref?.();
+      this._commandsWaiters.push(done);
     });
   }
 
@@ -37,6 +64,9 @@ export class AcpClient {
       if (m.method === 'auth/status_update' && this.info?.agentCapabilities?.auth?.status) {
         this.authState = m.params?.state;
         return;
+      }
+      if (!wrongSession && m.method === 'session/update' && m.params?.update?.sessionUpdate === 'available_commands_update') {
+        this.noteAvailableCommands(m.params.update.availableCommands);
       }
       // History is already in the conversation store. Never route replay into
       // a live message or grant new permission while reconstituting a session.
@@ -58,9 +88,12 @@ export class AcpClient {
     clearTimeout(p.timer);
     const error = m.error ? AcpError.fromWire(p.method, m.error, !this.adapter) : null;
     p.record?.(m.result, error);
-    if (m.id === this.promptId) {
-      this.promptId = null;
-      this.promptEnd = error ? { error: error.toJSON() } : { result: m.result };
+    if (p.method === 'session/prompt') {
+      const idx = this.activePrompts.indexOf(m.id);
+      if (idx >= 0) this.activePrompts.splice(idx, 1);
+      if (!this.activePrompts.length) {
+        this.promptEnd = error ? { error: error.toJSON() } : { result: m.result };
+      }
     }
     if (error) p.reject(error);
     else p.resolve(m.result);
@@ -80,27 +113,59 @@ export class AcpClient {
         reject(error);
       }, timeout) : null;
       this.pending.set(id, { method, resolve, reject, timer, record });
-      if (method === 'session/prompt') { this.promptId = id; this.promptEnd = null; }
+      if (method === 'session/prompt') { this.activePrompts.push(id); this.promptEnd = null; }
       this.write({ jsonrpc: '2.0', id, method, params });
     });
   }
   notify(method, params) { this.write({ jsonrpc: '2.0', method, params }); }
 
   prompt(sessionId, prompt) {
-    if (this.promptId != null) return Promise.reject(new AcpError('session/prompt', { kind: 'invalid' }));
+    if (this.activePrompts.length > 0) return Promise.reject(new AcpError('session/prompt', { kind: 'invalid' }));
     return this.request('session/prompt', { sessionId, prompt }, 0);
   }
 
-  state() { return { serial: this.serial, promptId: this.promptId, promptEnd: this.promptEnd }; }
-  rejoin({ serial, promptId, promptEnd }) {
-    Object.assign(this, { serial, promptId, promptEnd });
-    if (promptEnd) return promptEnd.error
-      ? Promise.reject(new AcpError('session/prompt', promptEnd.error)) : Promise.resolve(promptEnd.result);
-    return new Promise((resolve, reject) => this.pending.set(promptId, { method: 'session/prompt', resolve, reject, timer: null }));
+  promptWithId(sessionId, prompt) {
+    if (this.activePrompts.length > 0) return { id: null, promise: Promise.reject(new AcpError('session/prompt', { kind: 'invalid' })) };
+    const promise = this.request('session/prompt', { sessionId, prompt }, 0);
+    return { id: this.serial, promise };
+  }
+
+  /** Sends a concurrent `session/prompt` to steer an active turn on steering-capable ACP servers (e.g. agy >= 1.5.30). */
+  steerPrompt(sessionId, prompt) {
+    if (!this.activePrompts.length) return { id: null, promise: Promise.reject(new AcpError('session/prompt', { kind: 'invalid' })) };
+    const promise = this.request('session/prompt', { sessionId, prompt }, 0);
+    return { id: this.serial, promise };
+  }
+
+  state() {
+    return { serial: this.serial, promptId: this.promptId, activePrompts: [...this.activePrompts], promptEnd: this.promptEnd };
+  }
+
+  rejoinWithId({ serial, promptId, activePrompts = null, promptEnd }) {
+    const ids = Array.isArray(activePrompts) && activePrompts.length ? [...activePrompts] : (promptId != null ? [promptId] : []);
+    Object.assign(this, { serial, activePrompts: ids, promptEnd });
+    if (promptEnd || !ids.length) {
+      const promise = promptEnd?.error
+        ? Promise.reject(new AcpError('session/prompt', promptEnd.error))
+        : Promise.resolve(promptEnd?.result);
+      return { id: ids.at(-1) ?? null, promise };
+    }
+    let last = null;
+    for (const id of ids) {
+      const promise = new Promise((resolve, reject) => this.pending.set(id, { method: 'session/prompt', resolve, reject, timer: null }));
+      promise.catch(() => {});
+      last = { id, promise };
+    }
+    return last;
+  }
+
+  rejoin(state) {
+    return this.rejoinWithId(state).promise;
   }
 
   fail(kind = 'disconnected') {
     this.failure ||= new AcpError('request', { kind });
+    for (const resolve of this._commandsWaiters.splice(0)) resolve(this.availableCommands);
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
       const error = new AcpError(p.method, { kind });
@@ -108,11 +173,13 @@ export class AcpClient {
       p.reject(error);
     }
     this.pending.clear();
+    this.activePrompts = [];
     this.trace?.finish();
   }
   close() {
     if (this.closed) return;
     this.closed = true;
+    for (const resolve of this._commandsWaiters.splice(0)) resolve(this.availableCommands);
     this.trace?.finish();
     closeChildTree(this.child, { graceMs: 2500 });
   }
@@ -132,8 +199,6 @@ export class AcpClient {
     return this.authState;
   }
 
-  // Explicit only. Terminal methods are handled by the user on the trusted
-  // host; never turn agent-provided arguments or environment into a command.
   async authenticate(methodId) {
     const method = this.info?.authMethods?.find((m) => m.id === methodId);
     if (!method || (method.type ?? 'agent') !== 'agent') throw new AcpError('authenticate', { kind: 'unsupported' });

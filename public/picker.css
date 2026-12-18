@@ -25,3 +25,16 @@ button.picker-crumb:hover, button.picker-crumb:focus-visible, .picker-up:hover, 
 .picker-chosen.error { color: var(--danger); }
 .picker-note { padding: 6px 8px; font-size: 13px; color: var(--text-3); }
 .picker-note.error { color: var(--danger); }
+
+/* + 添加 Antigravity 账号 (model picker) and its sign-in sheet (gemini-login.js) */
+.model-opt-add { color: var(--text-2); gap: 10px; }
+.model-opt-add .model-opt-name { font-weight: 400; }
+.glogin-sheet { max-width: 480px; }
+.glogin-body { display: flex; flex-direction: column; gap: 14px; }
+.glogin-step { display: flex; gap: 10px; align-items: flex-start; color: var(--text-2); font-size: 15px; line-height: 1.5; }
+.glogin-num { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--surface-2); color: var(--text); font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.glogin-open { align-self: flex-start; text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+.glogin-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.glogin-code { flex: 1 1 220px; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); }
+.glogin-form .btn { min-height: 44px; }
+.glogin-error { color: var(--danger); margin: 0; font-size: 14px; }

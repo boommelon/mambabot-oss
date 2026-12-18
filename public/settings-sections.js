@@ -1,6 +1,7 @@
 // Shared flat setting UI primitives and focused section builders extracted from extras.js.
 // Each section lazy-loads ONLY its own API when its Settings category is selected.
 import { icon } from './icons.js';
+import { openGeminiLogin } from './gemini-login.js';
 import { el } from './dom.js';
 import { whenInZone as when } from './tasks.js';
 import { cliSettingsLink } from './cli-settings.js';
@@ -165,9 +166,9 @@ export function providersSection(section, h, nav = null) {
     } catch { /* ignore */ }
 
     try {
-      const { accounts } = await h.api('/api/gemini-accounts');
-      if (accounts?.length >= 2) {
-        const sec = section('新对话默认的 Google AI 账号');
+      const { accounts, login } = await h.api('/api/gemini-accounts');
+      if (accounts?.length >= 2 || (accounts?.length && login?.supported)) {
+        const sec = section(accounts.length >= 2 ? '新对话默认的 Google AI 账号' : 'Google AI 账号');
         const group = el('div', 'perm-list');
         group.setAttribute('role', 'radiogroup');
         group.setAttribute('aria-label', '新对话默认的 Google AI 账号');
@@ -196,7 +197,15 @@ export function providersSection(section, h, nav = null) {
           });
           group.append(opt);
         }
-        sec.append(group, el('p', 'sheet-muted', '仅显示已实际登录的 Google AI 账号。已有对话和定时任务保持各自原账号。'));
+        if (accounts.length < 2) group.hidden = true;
+        sec.append(group);
+        if (login?.supported) {
+          const add = el('button', 'btn btn-ghost', '＋ 添加 Antigravity 账号');
+          add.type = 'button';
+          add.addEventListener('click', () => openGeminiLogin({ api: h.api, reloadModels: async () => { await h.reloadModels?.(); load(); } }));
+          sec.append(add);
+        }
+        sec.append(el('p', 'sheet-muted', '仅显示已实际登录的 Google AI 账号。已有对话和定时任务保持各自原账号。'));
         frag.append(sec);
       }
     } catch { /* ignore */ }

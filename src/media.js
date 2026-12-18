@@ -80,7 +80,7 @@ export class MediaMcp {
       if (fetched) ({ path, size, cleanup } = fetched);
       else ({ real: path, size } = await this.hostFiles.file(raw, this.cwdOf?.(runId) || this.cfg.claudeCwd));
     } catch (err) {
-      if (err.status === 400) throw new Error('只能展示文件，不能展示目录');
+      if (err.status === 400) throw new Error(err.message === '这不是文件' ? '只能展示文件，不能展示目录' : err.message);
       throw new Error(err.status === 403 ? '这个位置的文件含有凭据，不能展示' : err.message);
     }
     let item;

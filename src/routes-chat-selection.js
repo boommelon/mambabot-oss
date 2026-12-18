@@ -1,5 +1,6 @@
 import { HttpError } from './http.js';
 import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
+import { resolveServiceTier } from './vendor-caps.js';
 
 /** Model selection is shared. Only starting an interactive turn can also choose a fallback. */
 export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defaultSel, catalog, remoteSvcs, failover }) {
@@ -34,7 +35,30 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
       if (explicitEffort) throw new HttpError(400, `${m.displayName} 不支持这个推理强度`);
       effort = '';
     }
-    return { model, effort, provider: rt.provider, account: rt.account, ...machineField(rt) };
+    let serviceTier = null;
+    if (body.serviceTier !== undefined) {
+      const explicitTier = typeof body.serviceTier === 'string' && body.serviceTier ? body.serviceTier : '';
+      if (explicitTier) {
+        const tier = resolveServiceTier(m, explicitTier);
+        if (!tier) throw new HttpError(400, `${m.displayName} 不支持这个速度档位`);
+        serviceTier = tier.id;
+      }
+    } else {
+      const inherited = (same && conv.settings?.serviceTier) || fallback.serviceTier || '';
+      serviceTier = inherited ? (resolveServiceTier(m, inherited)?.id || null) : null;
+    }
+    return { model, effort, ...(serviceTier ? { serviceTier } : {}), provider: rt.provider, account: rt.account, ...machineField(rt) };
+  }
+
+  function validateSettingsPatch(patch, rt) {
+    const key = catalogKey(rt);
+    const model = String(patch.model || '') || defaultSel(key).model;
+    const effort = patch.effort ? String(patch.effort) : null;
+    const rawTier = patch.serviceTier ? String(patch.serviceTier) : null;
+    let m;
+    try { m = catalog.validate(model, effort, key, rawTier); } catch (err) { throw new HttpError(400, err.message); }
+    const serviceTier = rawTier ? resolveServiceTier(m, rawTier)?.id || null : null;
+    return { provider: rt.provider, account: rt.account, ...machineField(rt), model: m.value, effort: effort || m.inferredEffort || null, ...(serviceTier ? { serviceTier } : {}) };
   }
 
   async function ensureRemote(rt) {
@@ -61,5 +85,5 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
     }
   }
 
-  return { selection, chatSelection, ensureRemote };
+  return { selection, chatSelection, ensureRemote, validateSettingsPatch };
 }

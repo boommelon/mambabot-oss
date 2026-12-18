@@ -75,6 +75,7 @@ export class ConversationStore {
         ...(settings.provider ? { provider: settings.provider, account: settings.account || null } : {}),
         ...(settings.machine ? { machine: settings.machine } : {}),
         model: settings.model || null, effort: settings.effort || null,
+        ...(settings.serviceTier ? { serviceTier: settings.serviceTier } : {}),
       },
       leafId: null, tips: {}, messages: [],
     };

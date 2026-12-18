@@ -18,7 +18,7 @@ import {
   closeTerminal, initTerminal, openTerminal, refreshTerminalClaude, setTerminalRoot, showClaudeCommand,
 } from './terminal.js';
 import {
-  exportMarkdown, initExtras, notify, openSettings, openShare, openStatus, openTasks, openUsage,
+  exportMarkdown, initExtras, invalidateCommands, notify, openSettings, openShare, openStatus, openTasks, openUsage,
 } from './extras.js';
 import { initResizers } from './resize.js';
 import { LatestRequest, mergeWindow } from './conversation-load.js';
@@ -37,16 +37,17 @@ import {
   buildEmptyStarters, getLifecycle, getUiConfig, initUiPrefs, onLifecycleChange, onUiConfigChange,
   startAppEvents, stopAppEvents,
 } from './ui-prefs.js';
-import { buildBehaviorNudge, initBehavior, noteWorkspacePick, onBehaviorAuthed, onBehaviorInsightsChange, onBehaviorLoggedOut, setBehaviorInsights } from './behavior.js';
+import { buildBehaviorNudge, initBehavior, noteWorkspacePick, onBehaviorAuthed, onBehaviorInsightsChange, onBehaviorLoggedOut, setBehaviorInsights, syncBehaviorDock } from './behavior.js';
 import { initMemory, openMemory, refreshMemoryIfOpen } from './memory.js';
 import { initUsage } from './usage.js';
 import { initSettings } from './settings.js';
 import { initSidebarFooter, renderAccountTrigger } from './sidebar-footer.js';
 import { setVersionState } from './version.js';
 import {
-  EFFORT_LABEL, applyModels, currentRuntime, currentSel, effortText, findModel, initModelPicker,
-  loadModels, machineOf, modelByResolved, modelsOf, renderModelPop, runtimeIdOf, runtimeInfo,
-  runtimeShort, setRuntime, setSelection, updateModelChrome, updatePermChip,
+  EFFORT_LABEL, applyModels, bindModelPickerEvents, currentRuntime, currentSel, effortText, findModel,
+  handleFastCommand, initModelPicker, loadModels, machineOf, modelByResolved, modelsOf, renderModelPop,
+  resolveTierFor, runtimeIdOf, runtimeInfo, runtimeShort, setRuntime, setSelection, toggleFastMode,
+  updateModelChrome, updatePermChip,
 } from './model-picker.js';
 import { dayKey, dayLabel } from './time.js';
 import {
@@ -72,6 +73,7 @@ import { onDailyEvent } from './daily.js';
 import { initProjectSettings, openProjectSettings } from './project-settings.js';
 import { carryNote } from './carry-note.js';
 import { initGitPanel, openGitPanel } from './git-panel.js';
+import { buildEmptyHandoffNode, handleHandoffCommand, initHandoffDoc, openHandoffDialog } from './handoff-doc.js';
 
 const conversationReads = new LatestRequest();
 const historyReads = new LatestRequest();
@@ -84,14 +86,14 @@ const ui = {
   scrim: $('scrim'), menu: $('menu'), topNew: $('top-new'), sbCollapse: $('sb-collapse'),
   newChat: $('new-chat'), search: $('search'), groups: $('conv-groups'), convEmpty: $('conv-empty'),
   title: $('chat-title'),
-  modelBtn: $('model-btn'), modelBtnName: $('model-btn-name'), modelBtnEffort: $('model-btn-effort'),
+  modelBtn: $('model-btn'), modelBtnName: $('model-btn-name'), modelBtnEffort: $('model-btn-effort'), modelBtnTier: $('model-btn-tier'),
   convMenuBtn: $('conv-menu-btn'), banner: $('banner'), scroller: $('scroller'), messages: $('messages'),
   jump: $('jump'), composer: $('composer'), attachList: $('attach-list'), input: $('input'),
   attachBtn: $('attach-btn'), fileInput: $('file-input'), send: $('send'),
   stop: $('stop'), steerBtn: $('steer-btn'), composerError: $('composer-error'), composerHint: $('composer-hint'), modelPop: $('model-pop'), modelList: $('model-list'),
   runtimeBox: $('runtime-box'), runtimeList: $('runtime-list'), runtimeNote: $('runtime-note'),
   modelMore: $('model-more'), modelListMore: $('model-list-more'), modelRefresh: $('model-refresh'),
-  effortSeg: $('effort-seg'), effortHint: $('effort-hint'), modelTiming: $('model-timing'), menuPop: $('menu-pop'),
+  effortSeg: $('effort-seg'), effortHint: $('effort-hint'), tierBox: $('tier-box'), tierSeg: $('tier-seg'), tierHint: $('tier-hint'), modelTiming: $('model-timing'), menuPop: $('menu-pop'),
   popScrim: $('pop-scrim'), renameDialog: $('rename-dialog'), renameForm: $('rename-form'), renameInput: $('rename-input'),
   renameCancel: $('rename-cancel'), confirmDialog: $('confirm-dialog'), confirmTitle: $('confirm-title'),
   confirmText: $('confirm-text'), confirmOk: $('confirm-ok'), toast: $('toast'), live: $('live'),
@@ -791,6 +793,7 @@ function updateChrome() {
   const stage = lc?.effectiveStage || 'onboarding';
   const project = currentProject();
   const hasChat = Boolean(state.conv && visiblePath().length > 0);
+  const liveSteer = Boolean(rt?.features?.liveSteer);
   if (!live) {
     if (stage === 'onboarding') {
       ui.input.placeholder = coarse.matches ? '输入消息，或点 + 传文件与用指令' : '问点什么，支持粘贴图片、拖入文件或输入 / 指令';
@@ -800,26 +803,26 @@ function updateChrome() {
       ui.input.placeholder = hasChat ? '继续对话…' : '有什么想聊的？';
     }
   } else if (stage === 'onboarding') {
-    ui.input.placeholder = asking ? '旁路提问，不打断当前任务' : `排队补充给 ${who}（快进键立即打断）`;
+    ui.input.placeholder = asking ? '旁路提问，不打断当前任务' : (liveSteer ? `发送后将追加到 ${who} 的下一步` : `排队补充给 ${who}（快进键立即打断）`);
   } else {
-    ui.input.placeholder = asking ? '旁路提问…' : '继续补充…';
+    ui.input.placeholder = asking ? '旁路提问…' : (liveSteer ? '追加到下一步…' : '继续补充…');
   }
   if (ui.composerHint) {
     const steerHint = live && !asking && hasContent && lc?.effective?.showSteerHint;
     if (steerHint) {
-      ui.composerHint.textContent = 'Enter 排队补充 · ⌘/Ctrl + Enter 立即打断';
+      ui.composerHint.textContent = liveSteer ? 'Enter 追加到下一步 · ⌘/Ctrl + Enter 立即打断' : 'Enter 排队补充 · ⌘/Ctrl + Enter 立即打断';
       ui.composerHint.dataset.mode = 'steer';
     } else {
       ui.composerHint.textContent = 'Enter 发送 · Shift + Enter 换行 · / 调出指令';
       delete ui.composerHint.dataset.mode;
     }
   }
-  ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live ? '排队补充到当前任务' : '发送'));
+  ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live ? (liveSteer ? '追加到当前任务的下一步' : '排队补充到当前任务') : '发送'));
   const stopping = runMessage()?.status === 'stopping';
   syncStopButton(ui.stop, ui.steerBtn, { live, stopping, steerMode, hasDraft: hasContent, queuedCount });
   ui.send.disabled = state.sending || state.loading || uploading || !hasContent
     || state.attachments.some((a) => a.status === 'error') || !modelsOf().length;
-  ui.send.title = uploading ? '附件上传中…' : (asking ? '旁路提问' : (live ? '排队补充（不打断当前工作）' : '发送'));
+  ui.send.title = uploading ? '附件上传中…' : (asking ? '旁路提问' : (live ? (liveSteer ? '发送后将在当前步骤完成后追加生效（不打断）' : '排队补充（不打断当前工作）') : '发送'));
   ui.convMenuBtn.hidden = !conv?.id || state.loading;
   ui.projChip.hidden = !project;
   ui.projChipName.textContent = project?.name || '';
@@ -832,6 +835,7 @@ function updateChrome() {
   setFilesRoot(project ? project.id : 'default', project?.name || '', pr);
   setTerminalRoot(project ? project.id : 'default', project?.name || '');
   scheduleSlotsRender();
+  syncBehaviorDock();
 }
 
 /** Commands the AI ran on the shown branch, for the terminal panel. */
@@ -966,6 +970,9 @@ function renderMessages() {
           ? `${who} 通过 SSH 操作远程目录，同项目共享记忆；点上方路径可浏览文件。`
           : `同项目对话共享此目录的文件与记忆；点上方路径可随时预览。`));
       }
+      const nudge = buildBehaviorNudge();
+      if (nudge) wrap.append(nudge);
+      wrap.append(buildEmptyHandoffNode(project));
       box.append(wrap);
     } else {
       const hr = new Date().getHours();
@@ -978,6 +985,7 @@ function renderMessages() {
       const starters = buildEmptyStarters();
       if (nudge) wrap.append(nudge);
       if (starters) wrap.append(starters);
+      wrap.append(buildEmptyHandoffNode(null));
       box.append(wrap);
     }
     return;
@@ -1271,11 +1279,13 @@ function modelBadge(msg) {
   if (!name) return null;
   const effVal = msg.requested?.effort || want?.inferredEffort || usedInfo?.inferredEffort || '';
   const effort = effVal ? ` · ${EFFORT_LABEL[effVal] || effVal}` : '';
+  const tierVal = msg.requested?.serviceTier ? (resolveTierFor(want, msg.requested.serviceTier)?.name || msg.requested.serviceTier) : '';
+  const tier = tierVal ? ` · ⚡ ${tierVal}` : '';
   const stripEff = (s) => String(s || '').replace(/-(low|medium|high|xhigh|max)$/, '');
   const sameGemini = (msg.provider === 'gemini' || msg.requested?.provider === 'gemini')
     && want && (want.value.includes('orchestrator') || stripEff(want.resolvedModel) === stripEff(used));
   const mismatch = Boolean(used && want && want.resolvedModel !== used && !sameGemini);
-  const b = el('span', `model-badge${mismatch ? ' mismatch' : ''}`, `${name}${effort}${mismatch ? '（与所选不同）' : ''}`);
+  const b = el('span', `model-badge${mismatch ? ' mismatch' : ''}`, `${name}${effort}${tier}${mismatch ? '（与所选不同）' : ''}`);
   b.title = used ? `运行时报告的模型：${used}` : '等待运行时确认模型';
   return b;
 }
@@ -1359,7 +1369,7 @@ function fillAssistant(node, msg) {
     } else if (part.type === 'file' && part.attachment) {
       body.append(shownFile(part));
     } else if (part.type === 'followup') {
-      body.append(followupView(part, { rt: runtimeInfo(currentRuntime()), attachmentView }));
+      body.append(followupView(part, { rt: runtimeInfo(runtimeIdOf(msg.requested)) || runtimeInfo(currentRuntime()), attachmentView }));
     }
   });
   flushTools(live);
@@ -1377,7 +1387,7 @@ function fillAssistant(node, msg) {
     });
     body.append(more);
   }
-  const msgRt = runtimeInfo(currentRuntime());
+  const msgRt = runtimeInfo(runtimeIdOf(msg.requested)) || runtimeInfo(currentRuntime());
   for (const q of msg.queued || []) body.append(followupView(q, { queued: true, msg, rt: msgRt, attachmentView }));
   node.append(body);
 
@@ -1617,14 +1627,14 @@ function thinkingDots() {
 
 function selBody() {
   const sel = currentSel();
-  return { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined };
+  return { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined, serviceTier: sel.serviceTier || null };
 }
 
 async function ensureConversation() {
   if (state.conv) return state.conv.id;
   const sel = currentSel();
   const { conversation } = await api('/api/conversations', {
-    method: 'POST', body: { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined, projectId: state.draftProject || undefined },
+    method: 'POST', body: { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined, serviceTier: sel.serviceTier || null, projectId: state.draftProject || undefined },
   });
   state.conv = { ...conversation, messages: [], leafId: null, run: null };
   history.replaceState(null, '', `#${conversation.id}`);
@@ -1636,7 +1646,7 @@ function afterStart(res) {
   state.conv.leafId = res.leafId;
   state.run = { id: res.run.id, messageId: res.run.messageId };
   const req = res.assistantMessage.requested;
-  state.conv.settings = { provider: req.provider, account: req.account ?? null, ...machineOf(req), model: req.model, effort: req.effort || null };
+  state.conv.settings = { provider: req.provider, account: req.account ?? null, ...machineOf(req), model: req.model, effort: req.effort || null, serviceTier: req.serviceTier || null };
   renderKeepingPlace();
   openStream(res.run.id, res.run.seq);
   refreshList();
@@ -1663,11 +1673,19 @@ function restoreComposer(text, attachments = []) {
  * While a reply runs the text joins it (补充) or goes to a side question (提问, or /btw …).
  */
 async function send(extra = {}) {
-  const text = ui.input.value.trim();
-  const ready = state.attachments.filter((a) => a.status === 'ready');
+  const { overrideText = null, ...bodyExtra } = extra;
+  const fromComposer = overrideText === null;
+  const text = fromComposer ? ui.input.value.trim() : String(overrideText).trim();
+  const ready = fromComposer ? state.attachments.filter((a) => a.status === 'ready') : [];
   if ((!text && !ready.length) || state.sending) return;
-  if (state.attachments.some((a) => a.status === 'uploading')) { setError(ui.composerError, '附件还在上传，请稍候'); return; }
+  if (fromComposer && state.attachments.some((a) => a.status === 'uploading')) { setError(ui.composerError, '附件还在上传，请稍候'); return; }
   setError(ui.composerError, '');
+  if (fromComposer && !ready.length && (handleFastCommand(text) || handleHandoffCommand(text))) {
+    ui.input.value = '';
+    saveComposer();
+    autosize();
+    return;
+  }
   const btw = text.match(/^\/btw(?:\s+([\s\S]*))?$/);
   if (btw || (isLive() && state.askMode === 'ask')) {
     const question = btw ? (btw[1] || '').trim() : text;
@@ -1703,35 +1721,37 @@ async function send(extra = {}) {
   const prevLeaf = conv.leafId;
   conv.messages.push(temp);
   conv.leafId = temp.id;
-  ui.input.value = '';
-  state.attachments = [];
-  drafts.delete(draftKey(conv));
-  renderAttachments();
-  autosize();
+  if (fromComposer) {
+    ui.input.value = '';
+    state.attachments = [];
+    drafts.delete(draftKey(conv));
+    renderAttachments();
+    autosize();
+  }
   renderKeepingPlace();
   let retryOffline = false;
   try {
     const attachments = ready.map((a) => a.id);
     let res;
     if (draft) {
-      res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text, attachments }, ...extra });
+      res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text, attachments }, ...bodyExtra });
       Object.assign(conv, res.conversation, { pending: false });
       if (state.conv === conv) history.replaceState(null, '', `#${conv.id}`);
     } else {
-      res = await deliver(`/api/conversations/${conv.id}/messages`, { text, parentId, attachments, ...selBody(), ...extra });
+      res = await deliver(`/api/conversations/${conv.id}/messages`, { text, parentId, attachments, ...selBody(), ...bodyExtra });
     }
     conv.messages = conv.messages.filter((m) => m !== temp);
     conv.messages.push(res.userMessage, res.assistantMessage);
-    for (const a of saved.attachments) if (a.url) URL.revokeObjectURL(a.url);
+    if (fromComposer) for (const a of saved.attachments) if (a.url) URL.revokeObjectURL(a.url);
     if (state.conv !== conv) { refreshList(); return; }
     if (!conv.title) conv.title = (text || ready[0]?.name || '').slice(0, 40);
     afterStart(res);
   } catch (err) {
     conv.messages = conv.messages.filter((m) => m !== temp);
     conv.leafId = prevLeaf;
-    if (state.conv !== conv) { stashDraft(conv, saved.text, saved.attachments); return; }
+    if (state.conv !== conv) { if (fromComposer) stashDraft(conv, saved.text, saved.attachments); return; }
     if (draft) state.conv = null;
-    const restored = restoreComposer(saved.text, saved.attachments);
+    const restored = fromComposer ? restoreComposer(saved.text, saved.attachments) : false;
     render();
     if (err.status === 409 && err.data?.remoteOffline && restored) retryOffline = `${err.data.machine || '这台电脑'} `;
     else if (err.status !== 401) setError(ui.composerError, `发送失败：${err.message}${restored ? '。内容已放回输入框，可以重试' : ''}`);
@@ -1740,7 +1760,7 @@ async function send(extra = {}) {
     updateChrome();
   }
   // The project's computer is offline: ask before sending anyway (Claude is told so).
-  if (retryOffline && await confirmDialog('远程机器离线', `${retryOffline}当前离线，Claude 无法访问项目文件。仍然发送吗？发送后会告诉 Claude 这台电脑离线，不让它反复尝试连接。`, '仍然发送', false)) send({ ignoreOffline: true });
+  if (retryOffline && await confirmDialog('远程机器离线', `${retryOffline}当前离线，Claude 无法访问项目文件。仍然发送吗？发送后会告诉 Claude 这台电脑离线，不让它反复尝试连接。`, '仍然发送', false)) send({ ...extra, ignoreOffline: true });
 }
 
 /** Adds to the running reply; Claude Code picks it up after the step it is on. */
@@ -2068,6 +2088,8 @@ initUiPrefs({
   onNotifyEvent, onConvEvent: chatActions.onConvEvent,
   onTasksEvent: () => { onTasksEvent(); onDailyEvent(); },
   onTodosEvent: () => { onTodosEvent(); refreshCenter(); }, onDailyEvent: () => { onDailyEvent(); refreshCenter(); },
+  onModelsEvent: () => loadModels(),
+  onProjectsEvent: () => refreshList(),
 });
 setFactsProvider(() => {
   const m = getContextMeter();
@@ -2088,6 +2110,7 @@ registerWidgetRunners({
     ? openContextPopover(anchor, { onCompact: () => sendCommand('/compact'), onOpenStatus: () => openStatus(), isLive })
     : openStatus()),
   compact: () => sendCommand('/compact'),
+  handoff: () => openHandoffDialog(),
   model: (anchor) => openModelPop(anchor),
   files: () => (document.getElementById('files-panel')?.hidden === false ? closeFiles() : openFiles()),
   terminal: () => (document.getElementById('term-panel')?.hidden === false ? closeTerminal() : openTerminal()),
@@ -2122,13 +2145,13 @@ initPalette({
   currentProjectKey: () => currentProject()?.id || 'default',
   newChat: () => newChat(currentProject()?.id || null),
   forkCurrent: () => chatActions.forkConversation(),
-  sendCommand, openStatus, exportCurrent: () => state.conv?.id && exportMarkdown(state.conv.id),
+  sendCommand, openStatus, openHandoff: openHandoffDialog, exportCurrent: () => state.conv?.id && exportMarkdown(state.conv.id),
   openFiles, openGitPanel, openTerminal, openBrowser, openSide, openCenter, openMemory, openTasks, openMonitor, openUsage, openSettings, openModelPop,
   openConversation: (id, opts) => { if (narrow.matches) setDrawer(false); openConversation(id, opts); },
   jumpToMessage: (mid) => chatActions.jumpToMessage(mid),
 });
-initBehavior({ api, toast, isAuthed: () => authed, askAi: askAiPrompt });
-const rerenderEmpty = () => { updateChrome(); if (!state.conv || visiblePath().length === 0) renderMessages(); };
+initBehavior({ api, toast, isAuthed: () => authed, askAi: askAiPrompt, isLive, hasConversation: () => Boolean(state.conv && visiblePath().length > 0) });
+const rerenderEmpty = () => { updateChrome(); if (authed) renderList(); if (!state.conv || visiblePath().length === 0) renderMessages(); };
 onUiConfigChange(rerenderEmpty);
 onLifecycleChange(rerenderEmpty);
 onBehaviorInsightsChange(rerenderEmpty);
@@ -2136,7 +2159,7 @@ installCodeCopyHandler(toast);
 initExtras({
   newProject,
   api, toast, openMenu, currentProject, newChat: (id = currentProject()?.id || null) => newChat(id), openModelPop, openBrowser, openFiles, openTerminal, openGitPanel, openSide, pickFiles, setComposer, sendCommand,
-  askAi: askAiPrompt, openMemory, forkCurrent: () => chatActions.forkConversation(), openChatFind,
+  askAi: askAiPrompt, openMemory, openHandoff: openHandoffDialog, forkCurrent: () => chatActions.forkConversation(), openChatFind,
   projects: () => state.projects,
   input: () => ui.input,
   currentConv: () => (state.conv?.id ? { id: state.conv.id, live: isLive() } : null),
@@ -2144,12 +2167,20 @@ initExtras({
   runtimes: () => state.runtimes,
   defaultRuntime: () => state.defaultRuntime,
   currentRuntime: () => runtimeInfo(currentRuntime()),
+  currentSel,
+  toggleFastMode,
   prefs: () => state.prefs || { model: 'default', effort: null },
   confirm: (title, text) => confirmDialog(title, text, '删除', true),
   openConversation: (id) => { if (narrow.matches) setDrawer(false); openConversation(id); },
   renameCurrent: () => (state.conv?.id ? renameConversation(state.conv.id, state.conv.title || '') : toast('当前还没有对话')),
 });
 initDownloads();
+initHandoffDoc({
+  api, toast, currentProject, openPath, openSettings, isLive, isSending: () => state.sending,
+  currentConv: () => (state.conv?.id ? { id: state.conv.id, title: state.conv.title || '', hasMessages: visiblePath().length > 0 } : null),
+  sendInCurrent: (prompt) => send({ overrideText: prompt }),
+  startWithHandoff: (_relPath, prompt) => { newChat(currentProject()?.id || null); setComposer(prompt); ui.input.focus(); },
+});
 ui.fileInput.addEventListener('change', () => {
   addFiles([...ui.fileInput.files]);
   ui.fileInput.value = '';
@@ -2291,62 +2322,7 @@ ui.scroller.addEventListener('scroll', () => {
 }, { passive: true });
 ui.jump.addEventListener('click', () => scrollToBottom(true));
 
-ui.modelBtn.addEventListener('click', () => (ui.modelPop.hidden ? openModelPop() : closePops()));
-ui.modelPop.addEventListener('click', (e) => {
-  const rtOpt = e.target.closest('[data-runtime]');
-  if (rtOpt) {
-    if (!rtOpt.disabled) setRuntime(rtOpt.dataset.runtime);
-    renderModelPop();
-    ui.modelPop.querySelector(`[data-runtime="${CSS.escape(rtOpt.dataset.runtime)}"]`)?.focus();
-    return;
-  }
-  const opt = e.target.closest('.model-opt');
-  if (opt) {
-    const sel = currentSel();
-    setSelection(opt.dataset.model, sel.effort);
-    renderModelPop();
-    ui.modelPop.querySelector(`[data-model="${CSS.escape(opt.dataset.model)}"]`)?.focus();
-    return;
-  }
-  const eff = e.target.closest('#effort-seg button');
-  if (eff && !eff.disabled) {
-    setSelection(currentSel().model, eff.dataset.effort || null);
-    renderModelPop();
-    ui.effortSeg.querySelector(`[data-effort="${eff.dataset.effort}"]`)?.focus();
-  }
-});
-ui.modelPop.addEventListener('keydown', (e) => {
-  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-  const group = e.target.closest('[role="radiogroup"]');
-  if (!group) return;
-  const items = [...group.querySelectorAll('button:not(:disabled)')];
-  const i = items.indexOf(e.target);
-  if (i < 0) return;
-  e.preventDefault();
-  const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
-  items[(i + step + items.length) % items.length].focus();
-});
-ui.modelMore.addEventListener('click', () => {
-  const open = ui.modelListMore.hidden;
-  ui.modelListMore.hidden = !open;
-  ui.modelMore.setAttribute('aria-expanded', String(open));
-  if (!narrow.matches) positionPop(ui.modelPop, ui.modelBtn);
-});
-ui.modelRefresh.addEventListener('click', async () => {
-  ui.modelRefresh.disabled = true;
-  ui.modelRefresh.textContent = '刷新中…';
-  try {
-    const data = await api('/api/models/refresh', { method: 'POST', body: { runtime: currentRuntime() || undefined } });
-    applyModels(data);
-    updateModelChrome();
-    toast('模型列表已更新');
-  } catch (err) {
-    if (err.status !== 401) toast(err.message);
-  } finally {
-    ui.modelRefresh.disabled = false;
-    ui.modelRefresh.textContent = '刷新列表';
-  }
-});
+bindModelPickerEvents({ openModelPop, closePops, positionPop, narrow, onModelsRefreshed: invalidateCommands });
 ui.popScrim.addEventListener('click', () => closePops());
 ui.renameCancel.addEventListener('click', () => ui.renameDialog.close('cancel'));
 

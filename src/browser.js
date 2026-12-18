@@ -7,6 +7,7 @@ import net from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { detectSavedDisplay, parseDisplayNumber, reclaimDisplay as reclaimXvfbDisplay, startXvfbDisplay } from './browser-display.js';
 
 // One real BrowserOS browser for the agent, started lazily on a private Xvfb display.
 //
@@ -56,7 +57,7 @@ export class BrowserManager extends EventEmitter {
     this.xauth = join(this.dir, 'Xauthority');
     this.vncSock = join(this.dir, 'vnc.sock');
     this.pidFile = join(this.dir, 'pids.json');
-    this.display = `:${cfg.browserDisplay}`;
+    this.display = `:${parseDisplayNumber(cfg.browserDisplay, 99)}`;
     this.state = 'off'; // off | starting | ready | stopping | error
     this.error = null;
     this.mode = 'idle';
@@ -81,8 +82,9 @@ export class BrowserManager extends EventEmitter {
     // the owner may be in the middle of a login.
     if (saved.browser && this.alive(saved.browser) && await httpOk(`${SERVER}/api/v1/system`)) {
       this.pids = saved;
+      this.display = await detectSavedDisplay(saved, this.cfg.browserDisplay);
       this.setState('ready');
-      this.log.info(`浏览器沿用已运行的实例 pid=${saved.browser}`);
+      this.log.info(`浏览器沿用已运行的实例 pid=${saved.browser} display=${this.display}`);
     }
     this.idleTimer = setInterval(() => this.idleCheck(), 60000);
     this.idleTimer.unref();
@@ -168,10 +170,11 @@ export class BrowserManager extends EventEmitter {
         if (Date.now() > deadline) throw new Error('浏览器启动超时');
         await sleep(500);
       }
+      this.pids.display = this.display;
       await writeJsonAtomic(this.pidFile, this.pids);
       this.lastUse = Date.now();
       this.setState('ready');
-      this.log.info(`浏览器已启动 pid=${this.pids.browser}`);
+      this.log.info(`浏览器已启动 pid=${this.pids.browser} display=${this.display}`);
     } catch (err) {
       this.log.error('浏览器启动失败', err.message);
       await this.killAll();
@@ -181,44 +184,23 @@ export class BrowserManager extends EventEmitter {
   }
 
   async startXvfb() {
-    const n = this.cfg.browserDisplay;
     if (this.pids.xvfb && this.alive(this.pids.xvfb)) return;
-    if (existsSync(`/tmp/.X${n}-lock`) && !(await this.reclaimDisplay(n))) throw new Error(`显示器 ${this.display} 已被占用`);
-    const cookie = randomBytes(16).toString('hex');
-    await rm(this.xauth, { force: true });
-    await run('xauth', ['-f', this.xauth, 'add', this.display, '.', cookie]);
-    const child = spawn('Xvfb', [this.display, '-screen', '0', `${this.cfg.browserWidth}x${this.cfg.browserHeight}x24`, '-nolisten', 'tcp', '-auth', this.xauth], {
-      detached: true, stdio: 'ignore',
+    const res = await startXvfbDisplay({
+      preferred: this.cfg.browserDisplay,
+      explicit: Boolean(this.cfg.browserDisplayExplicit),
+      width: this.cfg.browserWidth,
+      height: this.cfg.browserHeight,
+      xauth: this.xauth,
+      log: this.log,
+      isCancelled: () => this.state === 'stopping' || this.state === 'off',
     });
-    child.unref();
-    this.pids.xvfb = child.pid;
-    for (let i = 0; i < 40 && !existsSync(`/tmp/.X11-unix/X${n}`); i += 1) await sleep(100);
-    if (!existsSync(`/tmp/.X11-unix/X${n}`)) throw new Error('虚拟显示器没有启动');
+    this.display = res.display;
+    this.pids.xvfb = res.pid;
+    this.pids.display = res.display;
   }
 
-  /**
-   * A display lock left behind by this app (an Xvfb using our Xauthority file, e.g. after the
-   * server lost its pid file) or by a process that no longer exists is reclaimed; a display
-   * used by anything else is left alone. Returns true when the display is free.
-   */
-  async reclaimDisplay(n) {
-    const lock = `/tmp/.X${n}-lock`;
-    const pid = Number((await readFile(lock, 'utf8').catch(() => '')).trim());
-    if (!Number.isInteger(pid) || pid <= 0) return false;
-    let argv;
-    try {
-      argv = (await readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0');
-    } catch {
-      this.log.warn(`清理失效的显示器锁 ${this.display}（进程 ${pid} 已不存在）`);
-      await rm(lock, { force: true });
-      await rm(`/tmp/.X11-unix/X${n}`, { force: true });
-      return true;
-    }
-    if (!/(^|\/)Xvfb$/.test(argv[0]) || !argv.includes(this.xauth)) return false;
-    this.log.warn(`回收本服务遗留的虚拟显示器 ${this.display} pid=${pid}`);
-    try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
-    for (let i = 0; i < 50 && existsSync(lock); i += 1) await sleep(100);
-    return !existsSync(lock);
+  reclaimDisplay(n) {
+    return reclaimXvfbDisplay(n, { xauth: this.xauth, log: this.log });
   }
 
   async startBrowser() {
@@ -258,8 +240,10 @@ export class BrowserManager extends EventEmitter {
     try { await run('pkill', ['-u', String(process.getuid()), '-f', 'browseros-claw-server']); } catch { /* none */ }
     if (xvfb && this.alive(xvfb)) {
       try { process.kill(xvfb, 'SIGTERM'); } catch { /* gone */ }
+      for (let i = 0; i < 20 && this.alive(xvfb); i += 1) await sleep(100);
     }
     this.pids = {};
+    this.display = `:${parseDisplayNumber(this.cfg.browserDisplay, 99)}`;
     await rm(this.pidFile, { force: true });
   }
 

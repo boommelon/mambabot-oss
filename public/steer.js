@@ -29,11 +29,11 @@ export function replyTime(msg) {
 
 export function runtimeDisplayName(rt) {
   if (!rt) return 'AI 助理';
-  if (rt.machineName) return `「${rt.machineName}」上的 ${rt.provider === 'codex' ? 'Codex' : 'Claude'}`;
+  const label = rt.provider === 'codex' ? 'Codex' : rt.provider === 'gemini' ? 'Antigravity'
+    : rt.provider === 'claude' ? 'Claude' : (rt.name || rt.provider || 'AI').split('·')[0].trim();
+  if (rt.machineName) return `「${rt.machineName}」上的 ${label}`;
   if (rt.short) return rt.short;
-  if (rt.provider === 'gemini') return (rt.name || 'Antigravity').split('·')[0].trim();
-  if (rt.provider === 'codex') return 'Codex';
-  return 'Claude';
+  return label;
 }
 
 export function queuedNote(part, msg, rt) {
@@ -43,16 +43,20 @@ export function queuedNote(part, msg, rt) {
   if (msg?.parts?.some((p) => p.type === 'approval' && p.state === 'pending')) {
     return `已排队 · 处理完授权后交给 ${who}`;
   }
-  if (provider !== 'claude') {
-    return `已排队 · ${who} 完成本轮后接着处理（点暂停或「立即发送」可打断马上处理）`;
+  const liveSteer = Boolean(rt?.features?.liveSteer ?? (provider === 'claude'));
+  if (part.injected || part.stdinWritten) {
+    const step = [...(msg?.parts || [])].reverse().find((p) => p.type === 'tool' && p.state === 'running');
+    if (step) {
+      const mins = step.at ? Math.floor((Date.now() - new Date(step.at)) / 60000) : 0;
+      const label = TOOL_LABEL[step.name] || step.name;
+      return `已发送 · ${who} 完成「${label}${mins >= 1 ? `（已 ${mins} 分钟）` : ''}」后会看到`;
+    }
+    return `已发送 · ${who} 完成当前步骤后会看到`;
   }
-  const step = [...(msg?.parts || [])].reverse().find((p) => p.type === 'tool' && p.state === 'running');
-  if (step) {
-    const mins = step.at ? Math.floor((Date.now() - new Date(step.at)) / 60000) : 0;
-    const label = TOOL_LABEL[step.name] || step.name;
-    return `已排队 · ${who} 完成「${label}${mins >= 1 ? `（已 ${mins} 分钟）` : ''}」后会看到`;
+  if (liveSteer) {
+    return `已排队 · ${who} 就绪后会立即插入本轮`;
   }
-  return `已排队 · ${who} 完成当前步骤后会看到`;
+  return `已排队 · ${who} 完成本轮后接着处理（点「立即发送」可打断马上处理）`;
 }
 
 export function followupView(part, { queued = false, msg = null, rt = null, attachmentView } = {}) {
@@ -76,7 +80,7 @@ export function followupView(part, { queued = false, msg = null, rt = null, atta
       nowBtn.dataset.action = 'steer-now';
       nowBtn.title = '打断当前回复，立即发送并处理这条消息';
       note.append(nowBtn);
-      if (!part.stdinWritten) {
+      if (!part.stdinWritten && !part.injected) {
         const backBtn = el('button', 'link-btn', '撤回改写');
         backBtn.type = 'button';
         backBtn.dataset.action = 'withdraw-followup';

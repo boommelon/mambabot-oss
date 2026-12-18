@@ -46,10 +46,15 @@ function monitorDot(f) {
 
 function memoryStatus(f) {
   const m = f.summary?.memory;
+  const uiMem = getUiConfig().memory || {};
   if (!m) return '';
-  if (!m.enabled) return '已关闭';
+  const kNote = m.kernelEnabled !== false && m.kernelActive ? `内核 ${m.kernelActive}` : '';
+  if (uiMem.enabled === false || !m.enabled) return kNote ? `${kNote} · 记忆已关` : '已关闭';
   const base = `${m.active || 0} 张记忆卡`;
-  return m.autoDistill ? `${base} · 定时蒸馏` : base;
+  const parts = [base];
+  if (kNote) parts.push(kNote);
+  else if (uiMem.autoDistill !== false && m.autoDistill) parts.push('定时蒸馏');
+  return parts.join(' · ');
 }
 
 export const MODULES = [

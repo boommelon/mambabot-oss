@@ -8,7 +8,7 @@ import {
 } from './ui-layout-schema.js';
 import {
   CENTER_LAYOUTS, CENTER_ORDER_IDS, CENTER_TABS, CHAT_WIDTHS, DENSITIES, MODULE_IDS,
-  PRESET_META, PROACTIVE_DAYS_OPTIONS, TOPBAR_STYLES, TOPBAR_TOOLS, UI_PRESET_IDS,
+  PRESET_META, PROACTIVE_DAYS_OPTIONS, PROJECT_CHAT_LIMIT_OPTIONS, TOPBAR_STYLES, TOPBAR_TOOLS, UI_PRESET_IDS,
 } from './ui-config.js';
 
 const TRI_ENUM = ['auto', 'on', 'off'];
@@ -120,6 +120,7 @@ export const UI_TOOLS = [
             defaultCollapsed: { type: 'boolean' },
             showProjects: { type: 'boolean' },
             showSearch: { type: 'boolean' },
+            projectChatLimit: { type: 'integer', enum: PROJECT_CHAT_LIMIT_OPTIONS, description: '每个项目默认显示的最近对话数：3 / 5 / 10 / 0（全部）' },
           },
         },
         composer: {
@@ -168,6 +169,7 @@ export const UI_TOOLS = [
             distillDays: { type: 'integer', enum: DISTILL_DAYS_OPTIONS },
             shareAcrossAgents: { type: 'boolean' },
             remoteSync: { type: 'boolean' },
+            wikiGraph: { type: 'boolean' },
           },
         },
       },

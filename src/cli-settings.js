@@ -32,14 +32,15 @@ const ADMIN_ONLY = /^\s*\((Managed|Admin)|managed settings only|Not read from se
 const FEATURED = {
   claude: ['autoCompactEnabled', '@compactAt', 'effortLevel'],
   codex: ['@compactAt', 'model_reasoning_effort', 'model_reasoning_summary'],
-  agy: ['useG1Credits'],
+  agy: ['@defaultEffort', 'useG1Credits'],
 };
 const LABELS = {
-  autoCompactEnabled: '自动压缩', '@compactAt': '压缩时机', effortLevel: '默认推理强度', model_reasoning_effort: '默认推理强度',
+  autoCompactEnabled: '自动压缩', '@compactAt': '压缩时机', '@defaultEffort': '默认推理强度', effortLevel: '默认推理强度', model_reasoning_effort: '默认推理强度',
   model_reasoning_summary: '推理摘要', useG1Credits: '额度用完后改用 AI 积分',
 };
 const HINTS = {
   autoCompactEnabled: '上下文快满时自动压缩成摘要再继续。', '@compactAt': '上下文用到这个比例就压缩，越早越省、越专注。',
+  '@defaultEffort': '模型菜单里没单独选强度时用这个。',
   effortLevel: '模型菜单里没单独选强度时用这个。', model_reasoning_effort: '模型菜单里没单独选强度时用这个。',
   model_reasoning_summary: '回复里显示多少推理过程摘要。', useG1Credits: '订阅额度用完后继续用 Google AI 积分。',
 };
@@ -48,7 +49,9 @@ const COMPACT_AT = {
   claude: { key: 'env.CLAUDE_CODE_AUTO_COMPACT_WINDOW', min: 10, max: 100 },
   codex: { key: 'model_post_turn_compact_threshold_percent', min: 10, max: 100 },
 };
+const DEFAULT_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const COMPACT_KEY = '@compactAt';
+export const DEFAULT_EFFORT_KEY = '@defaultEffort';
 
 /** `claude`, `codex@host`, `gemini:acct`, `antigravity` … → the CLI whose settings apply, or null. */
 export function toolOf(id) {
@@ -345,6 +348,14 @@ export class CliSettings {
       if (!c || !byKey.has(c.key)) return null;
       return { key, type: 'integer', min: c.min, max: c.max, unit: '%', label: LABELS[key], hint: HINTS[key], description: byKey.get(c.key).description, maps: c.key };
     }
+    if (key === DEFAULT_EFFORT_KEY && tool === 'agy') {
+      const hint = this.hints[`${tool}:${key}`]?.() || {};
+      return {
+        key, type: 'enum', enum: DEFAULT_EFFORT_LEVELS, ...hint,
+        label: LABELS[key], hint: HINTS[key],
+        description: 'Antigravity 模型未单独指定推理强度时的默认档位；模型不支持该档位时自动回落到最接近档位。',
+      };
+    }
     const f = byKey.get(key);
     return f ? { ...f, label: LABELS[key] || key, hint: HINTS[key] || '' } : null;
   }
@@ -355,7 +366,8 @@ export class CliSettings {
     const k = String(key || '').trim();
     const all = [...v.featured, ...v.fields];
     return all.find((f) => f.key === k) || all.find((f) => f.label === k)
-      || (/^(compactAt|compact_at|compact)$/i.test(k) ? all.find((f) => f.key === COMPACT_KEY) : null);
+      || (/^(compactAt|compact_at|compact)$/i.test(k) ? all.find((f) => f.key === COMPACT_KEY) : null)
+      || (/^(defaultEffort|default_effort|effortLevel|effort)$/i.test(k) ? all.find((f) => f.key === DEFAULT_EFFORT_KEY) : null);
   }
 
   /**
@@ -398,23 +410,39 @@ export class CliSettings {
       } finally { await client.close(); }
     }
     if (tool === 'agy') {
+      const native = this.agyNativeValues(values);
+      if (!Object.keys(native).length) return;
       const env = { ...process.env, HOME: join(this.dir, 'agy-home'), AGY_CLI_DISABLE_AUTO_UPDATE: '1', NO_COLOR: '1' };
       await mkdir(env.HOME, { recursive: true, mode: 0o700 });
-      const r = await this.run(this.cfg.geminiBin, [...(this.cfg.geminiPrefixArgs || []), '--settings', JSON.stringify(nest(values)), ...CLI_TOOLS.agy.settings.check], { env, timeout: 15000 });
+      const r = await this.run(this.cfg.geminiBin, [...(this.cfg.geminiPrefixArgs || []), '--settings', JSON.stringify(nest(native)), ...CLI_TOOLS.agy.settings.check], { env, timeout: 15000 });
       const m = String(r.out).match(/--settings:\s*(.+)/);
       if (m) throw Object.assign(new Error(`Antigravity 不接受这个设置：${m[1].trim().slice(0, 200)}`), { status: 400 });
     }
   }
 
+  /** Native `agy` settings.json keys only (excludes MambaBot-managed virtual keys like `@defaultEffort`). */
+  agyNativeValues(values = this.values.agy) {
+    return Object.fromEntries(Object.entries(values || {}).filter(([k]) => !k.startsWith('@')));
+  }
+
+  /** Default reasoning effort for Antigravity models when a chat/task leaves effort on 「默认」. */
+  agyDefaultEffort(values = this.values.agy) {
+    const v = values?.[DEFAULT_EFFORT_KEY];
+    return typeof v === 'string' && v ? v : null;
+  }
+
   /** Antigravity reads its settings file at start: MambaBot's keys go there, the CLI's own stay. */
   async writeAgy(before, next) {
+    const prev = this.agyNativeValues(before);
+    const curr = this.agyNativeValues(next);
+    if (!Object.keys(prev).length && !Object.keys(curr).length) return;
     for (const dir of this.agyDirs()) {
       const file = join(dir, 'antigravity-cli', 'settings.json');
       const text = await readFile(file, 'utf8').catch(() => '');
       let cur = {};
       try { cur = text.trim() ? JSON.parse(text) : {}; } catch { throw new Error(`${file} 不是有效的 JSON，先修好它再改设置`); }
-      for (const k of Object.keys(before)) if (!(k in next)) delete cur[k];
-      Object.assign(cur, next);
+      for (const k of Object.keys(prev)) if (!(k in curr)) delete cur[k];
+      Object.assign(cur, curr);
       await writeTextAtomic(file, `${JSON.stringify(cur, null, 2)}\n`);
     }
   }
@@ -428,10 +456,11 @@ export class CliSettings {
     return out;
   }
 
-  /** `--settings <json>` for a Claude Code reply (empty when nothing is set). */
-  claudeArgs({ window = 0 } = {}) {
-    const v = this.claudeValues(this.values.claude, { window });
-    return Object.keys(v).length ? ['--settings', JSON.stringify(nest(v))] : [];
+  /** `--settings <json>` for a Claude Code reply (merges per-reply overrides into one flag). */
+  claudeArgs({ window = 0, overrides = null } = {}) {
+    const base = nest(this.claudeValues(this.values.claude, { window }));
+    const merged = overrides && typeof overrides === 'object' ? { ...base, ...overrides } : base;
+    return Object.keys(merged).length ? ['--settings', JSON.stringify(merged)] : [];
   }
 
   /** A Codex thread's `config` (dotted keys, as Codex takes them), or null. */

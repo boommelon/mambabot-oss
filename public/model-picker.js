@@ -10,6 +10,7 @@ import { renderAccountTrigger } from './sidebar-footer.js';
 import { getCachedUsageGlance, onUsageCacheChange, prefetchGlances } from './usage.js';
 import { PERM_LABEL, PERM_SHORT, setWidgetState } from './widget-registry.js';
 import { setContextMeter } from './context-meter.js';
+import { openGeminiLogin } from './gemini-login.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -101,6 +102,20 @@ export const modelByResolved = (id) => {
     || null;
 };
 
+export function resolveTierFor(modelInfo, rawTier) {
+  const want = String(rawTier || '').trim();
+  if (!want || !modelInfo?.serviceTiers?.length) return null;
+  const direct = modelInfo.serviceTiers.find((t) => t.id === want);
+  if (direct) return direct;
+  const low = want.toLowerCase();
+  if (low === 'fast' || low === 'priority') {
+    return modelInfo.serviceTiers.find((t) => t.id.toLowerCase() === 'fast'
+      || t.id.toLowerCase() === 'priority'
+      || t.name.toLowerCase() === 'fast') || null;
+  }
+  return modelInfo.serviceTiers.find((t) => t.name.toLowerCase() === low) || null;
+}
+
 export function currentSel() {
   const { state } = h;
   const runtime = currentRuntime();
@@ -117,7 +132,8 @@ export function currentSel() {
     || null;
   let effort = base.effort || m?.inferredEffort || null;
   if (m && effort && !m.efforts.includes(effort)) effort = null;
-  return { runtime, model: m?.value || null, effort, info: m, rt };
+  const tierInfo = m && base.serviceTier ? resolveTierFor(m, base.serviceTier) : null;
+  return { runtime, model: m?.value || null, effort, serviceTier: tierInfo?.id || null, tierInfo, info: m, rt };
 }
 
 export function effortText(sel) {
@@ -168,13 +184,17 @@ export function updateModelChrome() {
   const model = sel.info ? (sel.info.value === 'default' ? `默认 · ${sel.info.description.split('·')[0].trim()}` : sel.info.displayName) : '模型不可用';
   const name = state.runtimes.length > 1 && sel.runtime ? `${runtimeShort(sel.runtime)} · ${model}` : model;
   ui.modelBtnName.textContent = name;
-  ui.modelBtnEffort.textContent = sel.effort ? EFFORT_LABEL[sel.effort] : '';
-  ui.modelBtn.setAttribute('aria-label', `模型：${name}${sel.effort ? `，推理强度 ${EFFORT_LABEL[sel.effort]}` : ''}。点击更换`);
+  ui.modelBtnEffort.textContent = sel.effort ? (EFFORT_LABEL[sel.effort] || sel.effort) : '';
+  if (ui.modelBtnTier) {
+    ui.modelBtnTier.textContent = sel.tierInfo ? `⚡ ${sel.tierInfo.name}` : '';
+    ui.modelBtnTier.hidden = !sel.tierInfo;
+  }
+  ui.modelBtn.setAttribute('aria-label', `模型：${name}${sel.effort ? `，推理强度 ${EFFORT_LABEL[sel.effort] || sel.effort}` : ''}${sel.tierInfo ? `，${sel.tierInfo.name} 模式` : ''}。点击更换`);
   const shortModel = sel.info ? (sel.info.value === 'default' ? '默认' : sel.info.displayName) : '模型';
   setWidgetState('model', {
-    badge: sel.info ? `${name}${effortText(sel) ? ` · ${effortText(sel)}` : ''}` : '模型不可用',
-    shortBadge: shortModel,
-    tip: `切换模型：${name}`,
+    badge: sel.info ? `${name}${effortText(sel) ? ` · ${effortText(sel)}` : ''}${sel.tierInfo ? ` · ⚡ ${sel.tierInfo.name}` : ''}` : '模型不可用',
+    shortBadge: sel.tierInfo ? `${shortModel} ⚡` : shortModel,
+    tip: `切换模型：${name}${sel.tierInfo ? ` · ⚡ ${sel.tierInfo.name}` : ''}`,
   });
   if (!ui.modelPop.hidden) renderModelPop();
   updatePermChip();
@@ -183,10 +203,10 @@ export function updateModelChrome() {
 async function saveAsGlobalDefault(sel) {
   const { state } = h;
   const prev = { prefs: state.prefs, def: state.defaultRuntime };
-  state.prefs = { ...state.prefs, model: sel.model, effort: sel.effort || null };
+  state.prefs = { ...state.prefs, model: sel.model, effort: sel.effort || null, serviceTier: sel.serviceTier || null };
   state.defaultRuntime = sel.runtime;
   try {
-    await h.api('/api/prefs', { method: 'PUT', body: { runtime: sel.runtime, model: sel.model, effort: sel.effort || null } });
+    await h.api('/api/prefs', { method: 'PUT', body: { runtime: sel.runtime, model: sel.model, effort: sel.effort || null, serviceTier: sel.serviceTier || null } });
     h.toast('已设为后续新对话的默认服务与模型');
     renderAccountTrigger();
     renderModelPop();
@@ -241,13 +261,26 @@ export function renderModelPop() {
     b.append(text, check);
     return b;
   }));
+  // Another Google account is added right here (gemini-login.js), no config or restart.
+  if (state.serverFeatures?.geminiLogin && state.runtimes.some((r) => r.provider === 'gemini' && !r.machine)) {
+    const add = el('button', 'model-opt model-opt-add');
+    add.type = 'button';
+    add.append(icon('plus', 18), el('span', 'model-opt-name', '添加 Antigravity 账号'));
+    add.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closePopsRef?.();
+      openGeminiLogin({ api: h.api, reloadModels: loadModels });
+    });
+    ui.runtimeList.append(add);
+  }
 
   ui.runtimeNote.replaceChildren();
   if (state.conv) {
     ui.runtimeNote.append(document.createTextNode('只改这个对话（下一条回复起生效），不会改动其他对话或新对话默认。'));
     const differsFromDef = sel.runtime !== state.defaultRuntime
       || sel.model !== state.prefs?.model
-      || (sel.effort || null) !== (state.prefs?.effort || null);
+      || (sel.effort || null) !== (state.prefs?.effort || null)
+      || (sel.serviceTier || null) !== (state.prefs?.serviceTier || null);
     if (differsFromDef && sel.model) {
       const btn = el('button', 'link-btn', '设为新对话默认');
       btn.type = 'button';
@@ -288,34 +321,57 @@ export function renderModelPop() {
   ui.effortHint.textContent = !efforts.length
     ? '此模型不支持调节推理强度'
     : (sel.effort ? (EFFORT_HINT[sel.effort] || sel.info?.effortInfo?.[sel.effort] || '') : (sel.info?.defaultEffort ? `默认使用「${EFFORT_LABEL[sel.info.defaultEffort] || sel.info.defaultEffort}」强度` : '由当前 AI 服务决定'));
+
+  const tiers = sel.info?.serviceTiers || [];
+  if (ui.tierBox && ui.tierSeg) {
+    ui.tierBox.hidden = !tiers.length;
+    if (tiers.length) {
+      ui.tierSeg.replaceChildren();
+      for (const [value, label] of [['', '标准'], ...tiers.map((t) => [t.id, `⚡ ${t.name}`])]) {
+        const b = el('button', '', label);
+        b.type = 'button';
+        b.setAttribute('role', 'radio');
+        b.dataset.tier = value;
+        b.setAttribute('aria-checked', String((sel.serviceTier || '') === value));
+        ui.tierSeg.append(b);
+      }
+      if (ui.tierHint) {
+        ui.tierHint.textContent = sel.tierInfo ? (sel.tierInfo.description || '快速输出模式') : '标准速度与额度消耗';
+      }
+    }
+  }
+
   const live = h.isLive();
   ui.modelTiming.hidden = !live;
   ui.modelTiming.textContent = live ? '当前回复仍在进行，所做更改从下一条回复开始生效。' : '';
   const again = focused?.runtime ? `[data-runtime="${CSS.escape(focused.runtime)}"]`
-    : focused?.model ? `[data-model="${CSS.escape(focused.model)}"]` : null;
+    : focused?.model ? `[data-model="${CSS.escape(focused.model)}"]`
+    : focused?.tier !== undefined ? `#tier-seg [data-tier="${CSS.escape(focused.tier)}"]` : null;
   if (again && !ui.modelPop.contains(document.activeElement)) ui.modelPop.querySelector(again)?.focus();
 }
 
 /**
- * Updates the active chat's runtime/model/effort without mutating global defaults.
+ * Updates the active chat's runtime/model/effort/serviceTier without mutating global defaults.
  * Only when on a blank new draft (`!state.conv`) does the selection update global `/api/prefs`.
  */
-export async function setSelection(model, effort, runtime = currentRuntime()) {
+export async function setSelection(model, effort, runtime = currentRuntime(), serviceTier = undefined) {
   const { state } = h;
   const m = findModel(model, runtime);
   if (!m || !modelsOf(runtime).some((x) => x.value === m.value)) return;
   model = m.value;
   effort = nearestEffort(effort, m.efforts);
+  const rawTier = serviceTier === undefined ? currentSel().serviceTier : serviceTier;
+  const tierInfo = rawTier ? resolveTierFor(m, rawTier) : null;
   const rt = runtimeInfo(runtime);
   const prev = { conv: state.conv?.settings, draft: state.draftSel, prefs: state.prefs, def: state.defaultRuntime };
   const moved = runtime !== currentRuntime();
-  const sel = { runtime, model, effort: effort || null };
+  const sel = { runtime, model, effort: effort || null, serviceTier: tierInfo?.id || null };
 
   if (state.conv) {
-    state.conv.settings = { provider: rt?.provider, account: rt?.account ?? null, ...machineOf(rt), model, effort: sel.effort };
+    state.conv.settings = { provider: rt?.provider, account: rt?.account ?? null, ...machineOf(rt), model, effort: sel.effort, serviceTier: sel.serviceTier };
   } else {
     state.draftSel = sel;
-    state.prefs = { ...state.prefs, model, effort: sel.effort };
+    state.prefs = { ...state.prefs, model, effort: sel.effort, serviceTier: sel.serviceTier };
     state.defaultRuntime = runtime;
   }
   updateModelChrome();
@@ -331,9 +387,9 @@ export async function setSelection(model, effort, runtime = currentRuntime()) {
       renderAccountTrigger();
     }
     const name = m.value === 'default' ? '默认模型' : m.displayName;
-    h.announce(`已选择 ${moved ? `${rt?.name} · ` : ''}${name}${sel.effort ? `，${EFFORT_LABEL[sel.effort]}强度` : ''}`);
+    h.announce(`已选择 ${moved ? `${rt?.name} · ` : ''}${name}${sel.effort ? `，${EFFORT_LABEL[sel.effort] || sel.effort}强度` : ''}${tierInfo ? `，${tierInfo.name} 模式` : ''}`);
     if (moved && state.conv) h.toast(`这个对话改用 ${rt?.name}，从下一条回复开始；其他对话与默认设置不变`);
-    else if (h.isLive()) h.toast(`${name}将用于下一条回复`);
+    else if (h.isLive()) h.toast(`${name}${tierInfo ? ` ⚡ ${tierInfo.name}` : ''}将用于下一条回复`);
   } catch (err) {
     if (state.conv) state.conv.settings = prev.conv;
     else {
@@ -352,5 +408,113 @@ export function setRuntime(id) {
   const pick = (id === h.state.defaultRuntime ? h.state.prefs : null) || rt.defaultModel || {};
   const m = rt.models.find((x) => x.value === pick.model) || rt.models.find((x) => x.value === rt.defaultModel?.model) || rt.models[0];
   if (!m) { h.toast(`${rt.name} 还没有可用的模型列表`); return; }
-  setSelection(m.value, pick.effort || null, id);
+  setSelection(m.value, pick.effort || null, id, pick.serviceTier || null);
+}
+
+/** Handles `/fast [on|off|status]` natively against the active model's declared serviceTiers. */
+export async function toggleFastMode(arg = '') {
+  const sel = currentSel();
+  const fastTier = resolveTierFor(sel.info, 'fast') || sel.info?.serviceTiers?.[0] || null;
+  if (!fastTier) {
+    h.toast(`${sel.info?.displayName || '当前模型'} 不支持 Fast 快速模式`);
+    return false;
+  }
+  const cmd = String(arg || '').trim().toLowerCase();
+  if (cmd === 'status') {
+    h.toast(sel.tierInfo ? `当前速度档位：⚡ ${sel.tierInfo.name}` : '当前速度档位：标准');
+    return true;
+  }
+  let target;
+  if (!cmd) target = sel.serviceTier ? null : fastTier.id;
+  else if (['on', '1', 'true', 'fast', 'priority'].includes(cmd)) target = fastTier.id;
+  else if (['off', '0', 'false', 'standard', 'default', 'normal'].includes(cmd)) target = null;
+  else {
+    const matched = resolveTierFor(sel.info, cmd);
+    if (!matched) {
+      h.toast(`用法：/fast [on|off|status]`);
+      return false;
+    }
+    target = matched.id;
+  }
+  await setSelection(sel.model, sel.effort, sel.runtime, target);
+  if (!h.isLive()) h.toast(target ? `已开启 ⚡ ${fastTier.name} 模式` : '已切回标准速度');
+  return true;
+}
+
+export function handleFastCommand(text) {
+  const m = String(text || '').trim().match(/^\/fast(?:\s+([\s\S]*))?$/i);
+  if (!m) return false;
+  toggleFastMode(m[1] || '');
+  return true;
+}
+
+let closePopsRef = null;
+export function bindModelPickerEvents({ openModelPop, closePops, positionPop, narrow, onModelsRefreshed }) {
+  closePopsRef = closePops;
+  const { ui } = h;
+  ui.modelBtn.addEventListener('click', () => (ui.modelPop.hidden ? openModelPop() : closePops()));
+  ui.modelPop.addEventListener('click', (e) => {
+    const rtOpt = e.target.closest('[data-runtime]');
+    if (rtOpt) {
+      if (!rtOpt.disabled) setRuntime(rtOpt.dataset.runtime);
+      renderModelPop();
+      ui.modelPop.querySelector(`[data-runtime="${CSS.escape(rtOpt.dataset.runtime)}"]`)?.focus();
+      return;
+    }
+    const opt = e.target.closest('.model-opt');
+    if (opt) {
+      const sel = currentSel();
+      setSelection(opt.dataset.model, sel.effort);
+      renderModelPop();
+      ui.modelPop.querySelector(`[data-model="${CSS.escape(opt.dataset.model)}"]`)?.focus();
+      return;
+    }
+    const eff = e.target.closest('#effort-seg button');
+    if (eff && !eff.disabled) {
+      setSelection(currentSel().model, eff.dataset.effort || null);
+      renderModelPop();
+      ui.effortSeg.querySelector(`[data-effort="${eff.dataset.effort}"]`)?.focus();
+      return;
+    }
+    const tier = e.target.closest('#tier-seg button');
+    if (tier && !tier.disabled) {
+      const sel = currentSel();
+      setSelection(sel.model, sel.effort, sel.runtime, tier.dataset.tier || null);
+      renderModelPop();
+      ui.tierSeg?.querySelector(`[data-tier="${CSS.escape(tier.dataset.tier)}"]`)?.focus();
+    }
+  });
+  ui.modelPop.addEventListener('keydown', (e) => {
+    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    const group = e.target.closest('[role="radiogroup"]');
+    if (!group) return;
+    const items = [...group.querySelectorAll('button:not(:disabled)')];
+    const i = items.indexOf(e.target);
+    if (i < 0) return;
+    e.preventDefault();
+    const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+    items[(i + step + items.length) % items.length].focus();
+  });
+  ui.modelMore.addEventListener('click', () => {
+    const open = ui.modelListMore.hidden;
+    ui.modelListMore.hidden = !open;
+    ui.modelMore.setAttribute('aria-expanded', String(open));
+    if (!narrow.matches) positionPop(ui.modelPop, ui.modelBtn);
+  });
+  ui.modelRefresh.addEventListener('click', async () => {
+    ui.modelRefresh.disabled = true;
+    ui.modelRefresh.textContent = '刷新中…';
+    try {
+      const data = await h.api('/api/models/refresh', { method: 'POST', body: { runtime: currentRuntime() || undefined } });
+      applyModels(data);
+      updateModelChrome();
+      onModelsRefreshed?.();
+      h.toast('模型列表已更新');
+    } catch (err) {
+      if (err.status !== 401) h.toast(err.message);
+    } finally {
+      ui.modelRefresh.disabled = false;
+      ui.modelRefresh.textContent = '刷新列表';
+    }
+  });
 }

@@ -32,13 +32,13 @@ const DEFAULT_UI = {
     daily: true, todos: true, memory: true, tasks: true, monitor: true,
   },
   center: { layout: 'auto', defaultTab: 'auto', order: [] },
-  sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
+  sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true, projectChatLimit: 5 },
   composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
   chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
   layout: structuredClone(DEFAULT_LAYOUTS.standard),
   guidance: { mode: 'auto', stageOverride: null },
   telemetry: { enabled: true, proactiveDays: 3 },
-  memory: { enabled: true, autoInject: true, autoDistill: true, distillDays: 3, shareAcrossAgents: true, remoteSync: true },
+  memory: { enabled: true, autoInject: true, autoDistill: true, distillDays: 3, shareAcrossAgents: true, remoteSync: true, wikiGraph: true },
 };
 
 const DEFAULT_LIFECYCLE = {
@@ -322,6 +322,8 @@ export function startAppEvents() {
       tasks: on((p) => { if (p) hooks.onTasksEvent?.(p); }),
       todos: on((p) => { if (p) hooks.onTodosEvent?.(p); }),
       daily: on((p) => { if (p) hooks.onDailyEvent?.(p); }),
+      models: on((p) => { if (p) hooks.onModelsEvent?.(p); }),
+      projects: on((p) => { if (p) hooks.onProjectsEvent?.(p); }),
     },
     wanted: () => hooks.isAuthed?.(),
   });

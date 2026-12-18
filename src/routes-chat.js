@@ -15,6 +15,7 @@ import { PING } from './events.js';
 import { createSteerRoutes } from './routes-steer.js';
 import { createChatSelection } from './routes-chat-selection.js';
 import { Idempotency, clientIdOf } from './idempotency.js';
+import { DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC } from './run-watchdog.js';
 
 const MAX_MESSAGE = 20000;
 const COMPACT_RE = /^\/compact(?:\s|$)/;
@@ -68,7 +69,7 @@ export function createChatRoutes({
     });
   }
 
-  const { selection, chatSelection, ensureRemote } = createChatSelection({
+  const { selection, chatSelection, ensureRemote, validateSettingsPatch } = createChatSelection({
     runtimeOf, resolveRuntime, serviceOf, defaultSel, catalog, remoteSvcs, failover,
   });
 
@@ -166,7 +167,7 @@ export function createChatRoutes({
 
   async function startTurn(conv, {
     parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false,
-    clientId = null, permissionModeOverride = null, timeoutSec = 0, scheduledTaskId = null, lead = null,
+    clientId = null, permissionModeOverride = null, timeoutSec = 0, stallTimeoutSec = 0, scheduledTaskId = null, lead = null,
     expectedLeaf = undefined, appendUser = false, expectedProjectId = undefined,
   }) {
     const prefs = getPrefs();
@@ -203,7 +204,7 @@ export function createChatRoutes({
         if (appendUser) conv.messages.push(userMessage);
         conv.messages.push(assistantMessage);
         conv.leafId = assistantMessage.id;
-        conv.settings = { provider: sel.provider, account: sel.account ?? null, ...machineField(sel), model: sel.model, effort: sel.effort || null };
+        conv.settings = { provider: sel.provider, account: sel.account ?? null, ...machineField(sel), model: sel.model, effort: sel.effort || null, ...(sel.serviceTier ? { serviceTier: sel.serviceTier } : {}) };
         store.touch(conv);
         return runs.start(conv, assistantMessage, content, options);
       } catch (err) {
@@ -216,7 +217,7 @@ export function createChatRoutes({
     if (sel.machine) {
       const remote = remoteRunFor(sel, conv, project);
       const run = launch({
-        model: sel.model, effort: sel.effort, resume, runId, permissionMode: effPerm, timeoutSec,
+        model: sel.model, effort: sel.effort, serviceTier: sel.serviceTier || null, resume, runId, permissionMode: effPerm, timeoutSec, stallTimeoutSec,
         cwd: cwdOf(conv), project: project && { id: project.id, name: project.name, remote: project.remote ? { sameMachine: remote.sameMachine } : null },
         provider: selectedProvider, compact, remote, ...(remote.mcp ? await runTools.forRemote(runId, selectedProvider) : {}),
       });
@@ -229,7 +230,7 @@ export function createChatRoutes({
       name, type: s.type || 'http', url: s.url, headers: Object.entries(s.headers || {}).map(([name, value]) => ({ name, value })),
     })) : [];
     const run = launch({
-      model: sel.model, effort: sel.effort, resume, runId, extraArgs, permissionMode: effPerm, timeoutSec,
+      model: sel.model, effort: sel.effort, serviceTier: sel.serviceTier || null, resume, runId, extraArgs, permissionMode: effPerm, timeoutSec, stallTimeoutSec,
       cwd: cwdOf(conv), project: project && { id: project.id, name: project.name, remote: remoteInfo(project, offline) },
       mcpServers, provider: selectedProvider, account: sel.account ?? null,
       claudeDir: selectedProvider === 'claude' ? dirOf(sel.account ?? null) : undefined,
@@ -313,11 +314,7 @@ export function createChatRoutes({
     const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : defaultRuntime();
     if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
     let settings = { provider: rt.provider, account: rt.account, ...machineField(rt), ...defaultSel(catalogKey(rt)) };
-    if (body.model && body.message == null) {
-      let m;
-      try { m = catalog.validate(String(body.model), body.effort ? String(body.effort) : null, catalogKey(rt)); } catch (err) { throw new HttpError(400, err.message); }
-      settings = { ...settings, model: m.value, effort: body.effort ? String(body.effort) : (m.inferredEffort || null) };
-    }
+    if ((body.model || body.serviceTier) && body.message == null) settings = validateSettingsPatch(body, rt);
     let project = null;
     if (body.projectId) {
       project = projects.get(String(body.projectId));
@@ -343,7 +340,7 @@ export function createChatRoutes({
     }
     let started;
     try {
-      started = await beginMessage(conv, { parentId: null, model: body.model, effort: body.effort }, input, offline, { clientId, chosen });
+      started = await beginMessage(conv, { parentId: null, model: body.model, effort: body.effort, serviceTier: body.serviceTier }, input, offline, { clientId, chosen });
     } catch (err) {
       await store.delete(conv.id).catch(() => {});
       throw err;
@@ -418,11 +415,7 @@ export function createChatRoutes({
     if (body.settings && typeof body.settings === 'object') {
       const rt = typeof body.settings.runtime === 'string' && body.settings.runtime ? resolveRuntime(body.settings.runtime) : runtimeOf(conv);
       if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
-      const model = String(body.settings.model || '') || defaultSel(catalogKey(rt)).model;
-      const effort = body.settings.effort ? String(body.settings.effort) : null;
-      let m;
-      try { m = catalog.validate(model, effort, catalogKey(rt)); } catch (err) { throw new HttpError(400, err.message); }
-      conv.settings = { provider: rt.provider, account: rt.account, ...machineField(rt), model: m.value, effort: effort || m.inferredEffort || null };
+      conv.settings = validateSettingsPatch(body.settings, rt);
     }
     if (typeof body.leafId === 'string') {
       if (runs.isRunning(conv.id)) throw new HttpError(409, '回复进行中，暂时不能切换分支');
@@ -580,7 +573,7 @@ export function createChatRoutes({
     const { run } = await startTurn(conv, {
       appendUser: true, expectedLeaf: parentId, expectedProjectId: task.projectId ?? null,
       parentId, userMessage, content: task.prompt, sel, resume: plan ? plan.resume : null, carry: plan?.carry || null,
-      permissionModeOverride: task.permissionMode || 'inherit', timeoutSec: task.timeoutSec || 600, scheduledTaskId: task.id, lead: task.failoverLead || null,
+      permissionModeOverride: task.permissionMode || 'inherit', timeoutSec: task.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC, stallTimeoutSec: task.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC, scheduledTaskId: task.id, lead: task.failoverLead || null,
     });
     await store.saveNow(conv);
     return { conversationId: conv.id, runId: run.id };

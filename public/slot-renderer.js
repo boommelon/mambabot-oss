@@ -9,6 +9,7 @@ import {
 } from './widget-registry.js';
 import { getUiConfig, isModuleAvailable, isModuleEnabled, onLifecycleChange, onUiConfigChange } from './ui-prefs.js';
 import { openMenu } from './popover-ui.js';
+import { trackEvent } from './behavior.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -54,7 +55,11 @@ function toMenuItem(item, slotId) {
     dot: st.dot || 'none',
     disabled: Boolean(st.disabled),
     active: Boolean(st.active),
-    run: (anchor) => runWidget(item.id, anchor, slotId),
+    run: (anchor) => {
+      if (slotId === 'composer_plus') trackEvent('plus_menu_pick', item.id, { via: 'composer_plus' });
+      else if (slotId === 'topbar_menu') trackEvent('workspace_menu_pick', item.id, { via: 'topbar_menu' });
+      runWidget(item.id, anchor, slotId);
+    },
   };
 }
 
@@ -102,6 +107,7 @@ function renderComposerSlot(surface) {
     }
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      trackEvent('slot_click', item.id, { via: 'composer_bar' });
       runWidget(item.id, btn, 'composer_bar');
     });
     host.append(btn);
@@ -180,6 +186,7 @@ function renderTopbarTools(surface) {
     }
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      trackEvent('slot_click', item.id, { via: 'topbar_tools' });
       runWidget(item.id, btn, 'topbar_tools');
     });
     host.append(btn);

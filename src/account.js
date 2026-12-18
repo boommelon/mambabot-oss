@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { claudeEnv, isClaudeAuthenticated } from './claude-accounts.js';
+import { normalizeVendorCommands } from './vendor-caps.js';
 
 // Account, plan usage and the slash-command list, all straight from the Claude CLI's own
 // control channel (`initialize` + `get_usage`). No model call is made, so this costs nothing
@@ -78,10 +79,7 @@ export function normalizeResets(rl) {
 }
 
 export function normalizeCommands(list) {
-  if (!Array.isArray(list)) return [];
-  return list
-    .filter((c) => c && typeof c.name === 'string' && /^[\w:.-]+$/.test(c.name) && !c.name.startsWith('__'))
-    .map((c) => ({ name: c.name, description: String(c.description || ''), argumentHint: String(c.argumentHint || '') }));
+  return normalizeVendorCommands(list, { source: 'claude', defaultKind: 'command', defaultPrefix: '/' });
 }
 
 export class AccountService {

@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { acpConfig } from './acp-adapters.js';
 import { join } from 'node:path';
 import { parseClaudeAccounts, parseGeminiAccounts } from './claude-accounts.js';
+import { parseDisplayNumber } from './browser-display.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -30,6 +31,11 @@ export function parseAccountLinks(value) {
 export function loadConfig(overrides = {}) {
   const env = process.env;
   const home = homedir();
+  const rawEnvDisplay = (env.AW_BROWSER_DISPLAY || '').trim();
+  const explicitDisplay = overrides.browserDisplayExplicit !== undefined
+    ? Boolean(overrides.browserDisplayExplicit)
+    : Boolean(rawEnvDisplay || overrides.browserDisplay !== undefined);
+  const rawDisplay = overrides.browserDisplay !== undefined ? overrides.browserDisplay : rawEnvDisplay;
   return {
     host: env.AW_HOST || '127.0.0.1',
     port: Number(env.AW_PORT || 3400),
@@ -42,6 +48,8 @@ export function loadConfig(overrides = {}) {
     geminiBin: env.AW_GEMINI_BIN || '',
     geminiPrefixArgs: [],
     geminiDir: env.AW_GEMINI_DIR || join(home, '.config/mambabot-antigravity'),
+    // Profiles of the Antigravity accounts added in the web page (gemini-accounts.js).
+    geminiProfilesDir: env.AW_GEMINI_PROFILES_DIR || '', // empty: `<geminiDir>-profiles`
     geminiEmail: env.AW_GEMINI_EMAIL || '',
     geminiPlan: env.AW_GEMINI_PLAN || '',
     geminiFlavor: (env.AW_GEMINI_FLAVOR || 'auto').trim().toLowerCase(),
@@ -84,7 +92,8 @@ export function loadConfig(overrides = {}) {
     browserProfile: env.AW_BROWSER_PROFILE || join(env.AW_DATA_DIR || join(home, '.local/share/assistant-web'), 'browser-profile'),
     browserLang: (env.AW_BROWSER_LANG || 'zh-CN').trim() || 'zh-CN',
     browserTz: (env.AW_BROWSER_TZ || '').trim(),
-    browserDisplay: Number(env.AW_BROWSER_DISPLAY || 99),
+    browserDisplay: parseDisplayNumber(rawDisplay, 99),
+    browserDisplayExplicit: explicitDisplay,
     browserWidth: 1280,
     browserHeight: 800,
     browserSkipFirewall: false,
@@ -111,5 +120,7 @@ export function loadConfig(overrides = {}) {
     updateRepo: (env.AW_UPDATE_REPO || 'guangxiangdebizi/mambabot-oss').trim(),
     updateCheckUrl: (env.AW_UPDATE_CHECK_URL || '').trim(),
     ...overrides,
+    browserDisplay: parseDisplayNumber(rawDisplay, 99),
+    browserDisplayExplicit: explicitDisplay,
   };
 }

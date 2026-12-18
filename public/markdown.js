@@ -141,11 +141,11 @@ export function parseBlocks(src) {
   return blocks;
 }
 
-// Link/image targets: <anything but newline or >>, or a run without spaces that may hold one
+// Link/image targets: <anything but newline, < or >>, or a run without spaces that may hold one
 // level of balanced parentheses (Wikipedia file names); an optional "title" follows.
-const TARGET = String.raw`\s*(<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"\n]*)")?\s*`;
+const TARGET = String.raw`\s*(<[^<>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"\n]*)")?\s*`;
 // Images also accept a bare path with spaces, as long as it ends in an image extension.
-const IMAGE_TARGET = String.raw`\s*(<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+|[^()\n<>"]+?\.(?:png|jpe?g|gif|webp|svg|avif|bmp))(?:\s+"([^"\n]*)")?\s*`;
+const IMAGE_TARGET = String.raw`\s*(<[^<>\n]+>|(?:[^()\s]|\([^()\s]*\))+|[^()\n<>"]+?\.(?:png|jpe?g|gif|webp|svg|avif|bmp))(?:\s+"([^"\n]*)")?\s*`;
 const INLINE = new RegExp([
   String.raw`(\`+)([^\`]|[^\`][\s\S]*?[^\`])\1(?!\`)`, // 1,2 code
   String.raw`!\[([^\]\n]*)\]\(${IMAGE_TARGET}\)`, // 3 alt, 4 src, 5 title
@@ -175,13 +175,15 @@ export function safeHref(url) {
   }
 }
 
-const unwrap = (t) => (t && t.startsWith('<') && t.endsWith('>') ? t.slice(1, -1) : t);
+const unwrap = (t) => (t && t.startsWith('<') && t.endsWith('>') ? t.slice(1, -1).trim() : t);
 
 /** A link target that names a file on the host rather than a web page. */
 export function looksLikeFileRef(href) {
   const h = String(href || '').trim();
   if (!h || h.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(h) && !/^file:\/\//i.test(h)) return false;
-  return /^(\/|~\/|\.{1,2}\/|file:\/\/)/i.test(h) || /^[^\s?#]+\.[A-Za-z0-9]{1,8}$/.test(h);
+  if (/^(\/|~\/|\.{1,2}\/|file:\/\/)/i.test(h)) return true;
+  const base = h.replace(/#L\d+(?:-L?\d+)?$/, '');
+  return /^[^?#]+\.[A-Za-z0-9]{1,8}$/.test(base);
 }
 
 export function parseInline(text) {
@@ -221,12 +223,15 @@ export function parseInline(text) {
 /** Image sources in a reply, in order (code blocks and code spans excluded). */
 export function imageRefs(src) {
   const out = [];
-  const inline = (text) => {
-    for (const tok of parseInline(text)) {
-      if (tok.type === 'image') out.push(tok.src);
-      else if (tok.children) for (const c of tok.children) if (c.type === 'image') out.push(c.src);
+  const collect = (toks) => {
+    for (const tok of toks) {
+      if (tok.type === 'image') {
+        const s = String(tok.src || '').trim();
+        if (s) out.push(s);
+      } else if (tok.children) collect(tok.children);
     }
   };
+  const inline = (text) => collect(parseInline(text));
   const walk = (blocks) => {
     for (const b of blocks) {
       if (b.type === 'paragraph' || b.type === 'heading') inline(b.text);

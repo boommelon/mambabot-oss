@@ -184,6 +184,8 @@
   .dd-row-main { min-height: 54px; }
   .dd-row-lead button { position: relative; }
   .dd-row-lead button::before { content: ""; position: absolute; inset: -11px; }
+  .dd-row-trail .switch { position: relative; }
+  .dd-row-trail .switch::before { content: ""; position: absolute; inset: -10px -6px; }
 }
 .dd-row-danger .dd-row-title { color: var(--danger); }
 .dd-row-danger .dd-row-ico .ico { color: var(--danger); }

@@ -1,5 +1,33 @@
 # Changelog
 
+## 2026-12-18 - v0.28.0: 左侧栏项目对话折叠、一键 AI 写交接文档、工作空间 MCP、编码路径修复与浏览器空闲显示号回退
+
+- **左侧栏每个项目默认折叠最近 5 条对话（`public/sidebar-collapse.js`, `public/sidebar.js`, `src/ui-config.js`, `public/ui-customizer.js`）**（#30）：每个项目下按最近活跃时间默认只显示最近 5 个对话，其余折叠至底部「展开更多（还有 N 个）」按钮，支持收起并按项目持久化展开状态；置顶、运行中、待审批、当前正在看以及多选已勾选的对话始终显示不被折叠；可在「设置 › 外观与布局 › 引导退隐与显示细节」或经 `update_ui_config` 切换每项目默认显示数量（`3 / 5 / 10 / 全部`），桌面端与手机端实时同步生效。
+- **一键让当前 AI 写交接文档与续接开场（`src/handoff-doc.js`, `src/routes-handoff.js`, `public/handoff-doc.js`, `public/handoff-settings.js`）**（#29）：新增 `/handoff [主题]` 斜杠命令与可定制控件 `handoff`（默认随 `compact` 放入 `+` 菜单并自动向既有布局滚动释放一次，可在按钮与菜单布局自由移动，同步接入 `Cmd/Ctrl + K`）；点击或输入命令后让当前对话的 AI 按可配置模板写交接文档至项目目录（默认 `docs/handoffs/YYYY-MM-DD-主题.md`），写前强制提醒不包含密码、令牌与私钥；支持在「设置 › AI 服务与记忆 › 交接文档模板」自定义目录与模板、可选顺手写入 1 行共享记忆卡入口，并在新对话空白页（项目内外均可用且不受新手退隐影响）呈现「从交接文档继续」快捷入口。
+- **修复 Markdown 百分号编码路径与 CommonMark 链接 404（`src/path-resolve.js`, `src/hostfiles.js`, `src/projects.js`, `public/markdown.js`, `public/reader.js`）**：`HostFiles.locate()` 与 `ProjectStore.locate()` 统一改为先查字面路径（保护文件名本身含 `%20`），仅在 `ENOENT` 时执行一次安全百分号解码与 `#L10-L20` 行号剥离，完整重跑空字节、路径越界与凭据目录门禁并杜绝双解码绕过；修复 `<...>` 含空格相对路径链接、嵌套图片与 `snapshotReplyImages` 对含空格/中文路径图片的识别。
+- **工作空间管理 MCP 与统一凭据目录防护（`src/projects-mcp.js`, `src/projects.js`, `src/schedule.js`, `src/task-tool-policy.js`）**：`assistant-tasks` 新增 `list_projects`（只读免审批）、`create_project` 与 `update_project`（需审批），复用水印校验与串行写锁防止并发重名/覆写，创建或更新后通过 SSE `projects` 事件毫秒级刷新侧栏；同时将 `ProjectStore` 根目录防护与 `HostFiles` 完整凭据黑名单对齐。
+- **浏览器面板默认显示器 `:99` 占用时自动回退空闲显示号（`src/browser-display.js`, `src/browser.js`, `src/config.js`）**：默认未显式固定 `AW_BROWSER_DISPLAY` 时，若 `:99` 已被独立 Xvfb 或外部套接字占用，自动安全探测空闲显示号并持久化到 `pids.json`（服务重启后无感沿用同一显示号）；显式固定显示号时保留原语义并给出清晰提示；修复 Linux `hidepid=2` 与 `/tmp` sticky bit 下的锁回收误判。
+- **可自定义长文本自动转附件字数阈值与一键转为 Markdown 附件（`public/long-paste.js`, `public/chat-actions.js`, `public/slot-renderer.js`, `public/ui-customizer.js`）**（开源 PR #28 / #27）：支持在设置中自定义长文本粘贴自动转附件的字数阈值（`1000–200000`，默认 `18000`），并在输入栏 `+` 菜单支持将当前输入框文字一键转为 `.md` 附件。
+
+## 2026-12-17 - v0.27.0: Antigravity 账号自动发现，网页里点一下就能添加、切换
+
+- **账号从磁盘自动发现（`src/gemini-accounts.js`, `src/runtime-manager.js`）**：一个 Antigravity 账号就是一个带 CLI 登录信息的配置目录。主账号（`AW_GEMINI_DIR`）保持原来的 `gemini` 运行标识，已有对话、定时任务和连接检查状态不受影响；`AW_GEMINI_ACCOUNTS` 仍然有效；`<AW_GEMINI_DIR>-profiles/` 下所有已登录的目录自动出现在模型菜单和设置里，不用改配置、不用重启。同一个 Google 账号自动发现到两次只显示一次，手动配置的账号始终保留。
+- **网页内添加账号（`src/routes-gemini-accounts.js`, `public/gemini-login.js`）**：模型菜单和设置里新增「添加 Antigravity 账号」。服务器在新目录里运行 `agy login --no-browser`，点「打开 Google 登录」用要加的账号登录，把页面给出的授权码粘回来即可，新账号立即可选。授权码错误、取消、超时或重复添加的账号都不会留下目录；同时只允许一个登录流程，其他标签页打开会接上同一个。
+- **文件访问边界跟随账号列表（`src/hostfiles.js`）**：新增账号的凭据目录同样禁止在网页查看，只放行各账号 `brain/` 下的产物图片。
+
+## 2026-12-16 - v0.26.0: L0 常驻思维内核（与记忆解耦）+ L2 Wiki-RAG 双链图谱检索与结构体检
+
+- **常驻思维内核 L0 System Kernel（`src/system-kernel.js`, `public/memory-kernel.js`）**：将跨任务永远成立的思维方法论与原则（如第一性原理、动手前专业术语转译与成熟方法论对齐、已有研究与特征工程建模、真实证据与红线）与事实记忆库彻底分离，存为独立 `<dataDir>/system-kernel.json`（同步纳入备份白名单并镜像 `.md`）。支持全局与单模块动态启停、实时字符/Token 预算进度条、第 0 轮初始 Prompt 实时预览及一键载入中立推荐模板；确定性稳定输出不破坏 Prompt Cache，自动注入 Claude / Codex / Antigravity / ACP / 远程主机及 `/btw` 旁路提问，远程 Windows 自动按 22K 字符上限优先保留 L0 内核；新增本机专属 MCP 工具 `system_kernel_get` / `system_kernel_upsert_block` / `system_kernel_toggle`（写工具需审批，严格隔离于外部 Bearer 令牌之外）。
+- **Wiki-RAG 混合检索与双链图谱（`src/memory-wiki.js`, `src/memory-mcp.js`, `public/memory-wiki.js`）**：升级记忆检索为分字段加权 BM25F（非负平滑 IDF + 中英混合分词 + 修订缓存 + 智能命中上下文摘录）+ 可动态开关的 1-hop `[[wikilink]]` 双向链接图谱召回，并预留带超时熔断的异步语义 Embedding Provider RRF 槽位；自动剥离代码块后解析 `[[slug]]`/`[[slug|alias]]`，内存派生出链/反向链接/断链且不扰动 `rev` 同步版本；严格按调用方可见范围过滤，彻底杜绝外部令牌通过 1-hop 泄露私有卡。
+- **Wiki 结构体检与四视口自适应 UI（`public/memory.js`, `public/memory.css`, `public/drilldown.js`）**：新增确定性 `memory_lint`（`/api/memory/lint`），毫秒级扫描断链、待解冲突、超长页、标题/SimHash 内容重复、陈旧页与孤岛页；记忆面板升级为单行可滚动 4 Tab（`Wiki 知识库 / 思维内核 / 定时蒸馏 / 跨端接入`），支持 L3 无环双链跳转、编辑态免后台重绘防丢草稿、工作台与设置页多入口实时联动，并修复 ACP/Gemini 续接轮次重复注入与 `/api/memory/injection-preview` 绕过开关的旧问题。
+
+## 2026-12-16 - v0.25.0: 定时任务不再被固定 10 分钟误杀，界面建议随习惯持续更新，各家 Fast 与 / 命令自适应，运行中发送直接追加
+
+- **定时任务超时改为"卡住才停"（`src/run-watchdog.js`, `src/schedule.js`, `public/task-form.js`）**：此前每个任务固定 600 秒后强制终止，正在干活的长任务也会被掐断（如长耗时定时任务跑满 10 分钟被终止）。现在分成两个限制：连续无输出达到"无响应超时"（默认 600 秒，可设 0 关闭），或总时长达到"最长运行上限"（默认 3600 秒，最多 14400 秒）。等待授权或远程连接断开重连时不计入卡住时间，服务器重启后继续计时。错误提示会写明触发原因。旧任务里的 600 秒是当时的默认值，加载时改用新默认；自己设过的其他值保持不变。
+- **界面优化建议随时间和习惯更新（`src/behavior-engine.js`, `src/behavior-summary.js`, `public/behavior.js`）**：原来的建议置信度都只到"中"，而熟练用户只会看到"高"置信度的建议，所以几天都没有弹出。现在按近期和长期频次计算趋势，手机端和桌面端分别给建议。到了提醒周期会再次评估；习惯明显变化时，24 小时内也会提醒。忽略过的建议，相关使用量涨到 2.5 倍以上会重新提出。对话进行中，建议显示在输入框上方的单行提示里。
+- **Fast 模式和 / 命令按各家 CLI 自适应（`src/vendor-caps.js`, `src/claude-args.js`, `src/codex-protocol.js`, `src/acp-client.js`, `public/model-picker.js`）**：模型菜单里的速度档位来自各家声明（Codex 模型列表的 serviceTiers、Claude Code 的 fastMode、ACP 的 configOptions），不支持的模型不显示。`/fast` 可直接切换。`/` 菜单合并网页命令和当前 CLI 自带的命令、技能。
+- **运行中发送直接追加到当前回复（`src/codex-steer.js`, `src/codex.js`, `src/gemini-runner.js`, `public/steer.js`）**：Codex 用原生 `turn/steer`，Antigravity 1.5.30 及以上并发提交，跟 Claude 一样，发出后在当前步骤结束时就会被读到，不用再点"立即发送"打断。不支持的版本会自动退回排队，本轮结束后接着处理。
+
 ## 2026-12-15 - v0.24.0: 工作空间定时任务、跨服务续接和扩展管理
 
 - **工作空间**：在项目菜单管理该空间的定时任务，或在任务中直接创建项目。全部、仅全局、单个空间可切换。待办转任务带入标题、备注与归属。调整归属会开始新对话，旧记录保留。每日任务、详情和预览在异地显示服务器时区。

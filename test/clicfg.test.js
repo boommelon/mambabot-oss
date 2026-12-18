@@ -88,16 +88,25 @@ test('Claude Code and Antigravity settings: offered keys, checks, --settings and
 
     // Antigravity: MambaBot's keys go into the CLI directory it runs Antigravity with; the CLI's own stay.
     assert.ok(s.available('agy'));
-    assert.deepEqual((await s.view('agy')).featured.map((x) => x.key), ['useG1Credits']);
+    assert.deepEqual((await s.view('agy')).featured.map((x) => x.key), ['@defaultEffort', 'useG1Credits']);
+    await s.set('agy', 'defaultEffort', 'xhigh');
+    assert.equal(s.agyDefaultEffort(), 'xhigh');
+    const file = join(gem, 'antigravity-cli', 'settings.json');
+    // Virtual MambaBot key `@defaultEffort` stays in cli-settings.json, never written into agy's settings.json.
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { trustedWorkspaces: ['/w'] });
+    assert.equal(calls.length, 0);
     await s.set('agy', 'useG1Credits', 'true');
     await s.set('agy', 'verbosity', 'low');
-    const file = join(gem, 'antigravity-cli', 'settings.json');
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { trustedWorkspaces: ['/w'], useG1Credits: true, verbosity: 'low' });
     await assert.rejects(s.set('agy', 'verbosity', 'high'), /Antigravity 不接受这个设置：invalid value/);
     assert.equal(JSON.parse(await readFile(file, 'utf8')).verbosity, 'low');
     await s.set('agy', 'useG1Credits', null);
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { trustedWorkspaces: ['/w'], verbosity: 'low' });
     assert.deepEqual(calls.at(-1), { verbosity: 'low' });
+    const reloaded = await new CliSettings({ cfg, log: quiet, run }).load();
+    assert.equal(reloaded.agyDefaultEffort(), 'xhigh');
+    await s.set('agy', '默认推理强度', null);
+    assert.equal(s.agyDefaultEffort(), null);
     // Never the owner's own ~/.gemini: their terminal sessions would change too.
     const own = new CliSettings({ cfg: { ...cfg, geminiDir: join(homedir(), '.gemini') }, log: quiet, run });
     assert.equal(own.available('agy'), false);
@@ -307,6 +316,74 @@ test('installing on a connected computer: npm there through the run host, then t
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.already, true);
   } finally {
+    await dirs.cleanup();
+  }
+});
+
+test('Antigravity defaultEffort setting updates /api/models, provider switching, ACP model selection, and MCP tools', async () => {
+  const dirs = await makeDirs();
+  const gemDir = join(dirs.root, 'mambabot-agy');
+  await mkdir(join(gemDir, 'antigravity-cli'), { recursive: true });
+  const ctx = await startApp(dirs, {
+    geminiBin: process.execPath, geminiPrefixArgs: [fixture('fake-gemini.mjs')], geminiDir: gemDir, geminiEmail: 'agy@example.test',
+  });
+  try {
+    const cookie = await login(ctx.port, ctx.password);
+    const api = (method, path, body) => request(ctx.port, method, path, { body, cookie });
+    for (let i = 0; i < 50 && !(await api('GET', '/api/models')).json.runtimes.find((r) => r.id === 'gemini')?.models.length; i += 1) await sleep(100);
+
+    const before = (await api('GET', '/api/models')).json.runtimes.find((r) => r.id === 'gemini');
+    assert.equal(before.models.find((m) => m.value === 'gemini-test').defaultEffort, 'high');
+
+    const view = (await api('GET', '/api/cli/settings/agy')).json;
+    assert.equal(view.featured[0].key, '@defaultEffort');
+    assert.ok(view.featured[0].enum.includes('xhigh'));
+
+    const put = await api('PUT', '/api/cli/settings/agy', { key: '@defaultEffort', value: 'xhigh' });
+    assert.equal(put.status, 200, put.text);
+    assert.equal(put.json.view.featured[0].value, 'xhigh');
+
+    const after = (await api('GET', '/api/models')).json.runtimes.find((r) => r.id === 'gemini');
+    assert.equal(after.models.find((m) => m.value === 'gemini-test').defaultEffort, 'xhigh');
+    assert.equal(after.models.find((m) => m.value === 'claude-test').defaultEffort, 'high', 'falls back to nearest supported effort');
+    assert.equal(after.models.find((m) => m.value === 'gemini-pro-orchestrator').defaultEffort, undefined);
+    assert.equal(after.defaultModel.effort, 'xhigh');
+
+    // Switching default provider to Antigravity picks xhigh automatically.
+    const switched = await api('PUT', '/api/prefs', { provider: 'gemini' });
+    assert.equal(switched.status, 200, switched.text);
+    assert.equal(switched.json.prefs.model, 'gemini-test');
+    assert.equal(switched.json.prefs.effort, 'xhigh');
+
+    // A conversation with effort=null (「默认」) and prefs.effort=null still resolves to gemini-test-xhigh over ACP.
+    assert.equal((await api('PUT', '/api/prefs', { runtime: 'gemini', model: 'gemini-test', effort: null })).status, 200);
+    const convId = (await api('POST', '/api/conversations', {})).json.conversation.id;
+    assert.equal((await api('PATCH', `/api/conversations/${convId}`, { settings: { runtime: 'gemini', model: 'gemini-test', effort: null } })).status, 200);
+    const sent = await api('POST', `/api/conversations/${convId}/messages`, { text: 'which model' });
+    assert.equal(sent.status, 201, sent.text);
+    assert.equal(sent.json.assistantMessage.requested.effort, '');
+    const { events } = await readEvents(ctx.port, `/api/conversations/${convId}/events?run=${sent.json.run.id}&after=0`, cookie, () => {}, 15000);
+    assert.equal(finalStatus(events), 'done');
+    assert.equal(textOf(events), 'MODEL:gemini-test-xhigh');
+
+    // MCP tools expose defaultEffort for antigravity and allow changing/resetting it.
+    const mcp = ctx.app.taskMcp;
+    const mcpGet = await mcp.call('get_cli_settings', { tool: 'antigravity' });
+    assert.equal(mcpGet.cliSettings.antigravity.featured[0].key, 'defaultEffort');
+    assert.equal(mcpGet.cliSettings.antigravity.featured[0].value, 'xhigh');
+
+    const mcpSet = await mcp.call('set_cli_setting', { tool: 'antigravity', key: 'defaultEffort', value: 'medium' });
+    assert.equal(mcpSet.updated[0].key, 'defaultEffort');
+    assert.equal(mcpSet.updated[0].value, 'medium');
+    const afterMcp = (await api('GET', '/api/models')).json.runtimes.find((r) => r.id === 'gemini');
+    assert.equal(afterMcp.models.find((m) => m.value === 'gemini-test').defaultEffort, 'medium');
+
+    // Resetting defaultEffort restores ACP's natural default ('high').
+    await mcp.call('set_cli_setting', { tool: 'antigravity', key: 'defaultEffort', value: '' });
+    const afterReset = (await api('GET', '/api/models')).json.runtimes.find((r) => r.id === 'gemini');
+    assert.equal(afterReset.models.find((m) => m.value === 'gemini-test').defaultEffort, 'high');
+  } finally {
+    await ctx.app.close();
     await dirs.cleanup();
   }
 });

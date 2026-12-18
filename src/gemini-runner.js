@@ -4,6 +4,7 @@ import { AcpClient } from './acp-client.js';
 import { AcpError } from './acp-errors.js';
 import { acpDiagnosticsFor } from './acp-diagnostics.js';
 import { selectAcpModel } from './acp-service.js';
+import { discoverAcpServiceTiers, resolveServiceTier, semverGte } from './vendor-caps.js';
 import { buildContextMeter, createMeterEmitter, extractGeminiContext } from './context-meter.js';
 import { pathTo } from './store.js';
 import {
@@ -41,6 +42,7 @@ export class GeminiRunner {
   newRun(base) {
     return Object.assign(this.manager.newRun(base), {
       backend: this, queued: [], toolIndex: new Map(), autoAllow: new Set(), compact: null, geminiService: null,
+      activeTurn: null, pendingSteer: null, steerUnsupported: false,
     });
   }
 
@@ -116,10 +118,15 @@ export class GeminiRunner {
       if (!run.images && content.some((c) => c.type === 'image')) throw new Error('当前 CLI 未声明支持图片，请改用文本');
       run.translator.noteModel(await selectAcpModel(client, session, opts.model));
     } else if (opts.model) await this.selectModel(run, session, opts);
+    if (opts.serviceTier) {
+      const tierSpec = discoverAcpServiceTiers(session);
+      const tier = tierSpec.configId && resolveServiceTier({ serviceTiers: tierSpec.serviceTiers }, opts.serviceTier);
+      if (tier) await client.request('session/set_config_option', { sessionId: run.sessionId, configId: tierSpec.configId, value: tier.id });
+    }
     const mode = !this.adapter && resolveGeminiMode(session, opts.permissionMode);
     if (mode) await client.request('session/set_mode', { sessionId: run.sessionId, modeId: mode });
 
-    const lead = client.systemAppended ? '' : `${guide}\n\n`;
+    const lead = (client.systemAppended || client.resumed) ? '' : `${guide}\n\n`;
     const carried = client.resumed ? null : await carryOver(run.conv, currentUser?.parentId, {
       uploads: this.adapter && !run.images ? null : m.uploads, header: `${lead}以下是当前分支的可见历史（跨服务切换时作为上下文）：`,
       to: { provider: this.key, account: opts.account || null, machine: run.remote?.host }, toName: this.name,
@@ -151,39 +158,115 @@ export class GeminiRunner {
   async selectModel(run, session, opts) {
     const { catalog } = this.manager;
     const catKey = run.remote ? `gemini@${run.remote.host}` : opts.account ? `gemini:${opts.account}` : 'gemini';
-    const resolved = resolveGeminiSelection(catalog?.modelsFor(catKey), session.models?.availableModels, opts.model, opts.effort);
+    const resolved = resolveGeminiSelection(
+      catalog?.modelsFor(catKey),
+      session.models?.availableModels,
+      opts.model,
+      opts.effort,
+      { defaultEffort: this.manager.cliSettings?.agyDefaultEffort?.() || null },
+    );
     run.attemptedModelId = resolved.modelId;
     await run.client.request('session/set_model', { sessionId: session.sessionId, modelId: resolved.modelId });
     run.translator.noteModel(resolved.model);
   }
 
+  /** Whether this ACP session can accept a concurrent `session/prompt` mid-turn steer right now. */
+  canLiveSteer(run) {
+    if (run.finished || run.stopRequested || run.terminated || run.steering || run.compact || run.steerUnsupported) return false;
+    if (!run.sessionId || !run.client || run.approvals.size > 0) return false;
+    if (run.client.activePrompts.length !== 1) return false;
+    const caps = run.client.info?.agentCapabilities?.promptCapabilities;
+    if (this.adapter) return caps?.steer === true;
+    if (run.geminiService?.flavor === 'gemini-cli') return false;
+    if (caps?.steer === true) return true;
+    const ver = run.client.info?.agentInfo?.version || run.geminiService?.version;
+    return semverGte(ver, '1.5.30');
+  }
+
+  promoteFollowup(run, entry) {
+    if (!entry) return;
+    const list = run.msg.queued || [];
+    if (!list.some((x) => x.id === entry.id)) return;
+    run.msg.queued = list.filter((x) => x.id !== entry.id);
+    run.translator.pushPart({ type: 'followup', ...entry });
+    this.manager.emit(run, { type: 'meta', queued: run.msg.queued });
+  }
+
+  steerAcp(run, entry, prompt) {
+    const prevTurn = run.activeTurn;
+    entry.injected = true;
+    entry.stdinWritten = true;
+    if (!(run.msg.queued || []).some((x) => x.id === entry.id)) {
+      run.msg.queued = [...(run.msg.queued || []), entry];
+    }
+    this.manager.emit(run, { type: 'meta', queued: run.msg.queued });
+    const next = run.client.steerPrompt(run.sessionId, prompt);
+    const turn = { id: next.id, promise: next.promise, entry };
+    run.pendingSteer = { id: next.id, entry, prompt };
+    run.activeTurn = turn;
+    // If the CLI rejects concurrent prompts while the original turn is still live, fall back cleanly to queueing.
+    next.promise.catch((err) => {
+      if (run.finished || run.detached || run.stopRequested || run.terminated) return;
+      const protocolRefusal = err?.kind === 'invalid' || err?.kind === 'unsupported' || err?.code === -32601 || err?.code === -32600;
+      if (protocolRefusal && prevTurn && run.client?.activePrompts.includes(prevTurn.id)) {
+        run.steerUnsupported = true;
+        if (run.activeTurn === turn) run.activeTurn = prevTurn;
+        if (run.pendingSteer?.id === turn.id) run.pendingSteer = null;
+        delete entry.injected;
+        delete entry.stdinWritten;
+        if (!run.queued.some((x) => x.entry.id === entry.id)) run.queued.unshift({ entry, prompt });
+        this.manager.emit(run, { type: 'meta', queued: run.msg.queued });
+      }
+    });
+  }
+
+  flushNextSteer(run) {
+    if (!run.queued.length || !this.canLiveSteer(run)) return false;
+    const { entry, prompt } = run.queued.shift();
+    this.steerAcp(run, entry, prompt);
+    return true;
+  }
+
   /** The first turn is on its way: from here on the reply outlives a restart of this server. */
   begin(run, prompt) {
-    const turn = run.client.prompt(run.sessionId, prompt);
+    const turn = run.client.promptWithId(run.sessionId, prompt);
+    run.activeTurn = { id: turn.id, promise: turn.promise, entry: null };
     startCheckpoint(this.manager, run);
-    return this.turns(run, turn);
+    return this.turns(run);
   }
 
   /** From a turn under way to the end of the reply. */
-  async turns(run, turn) {
+  async turns(run) {
     const m = this.manager;
     const { client } = run;
     for (;;) {
-      const result = await turn;
+      const cur = run.activeTurn;
+      if (!cur) break;
+      if (run.queued.length && this.canLiveSteer(run)) this.flushNextSteer(run);
+      const result = await cur.promise;
       if (run.detached) return undefined;
+      // Superseded by a concurrent steer prompt (`agy >= 1.5.30` ends p1 immediately and continues under p2).
+      if (run.activeTurn && run.activeTurn !== cur) {
+        if (!run.compact && result?.usage) this.recordPromptUsage(run, result);
+        if (run.activeTurn.entry) this.promoteFollowup(run, run.activeTurn.entry);
+        continue;
+      }
+      if (run.pendingSteer?.id === cur.id) {
+        this.promoteFollowup(run, run.pendingSteer.entry);
+        run.pendingSteer = null;
+      }
       // A restart that comes right here sees this result again; it must not count twice.
-      if (!run.compact && !client.promptEnd.counted) {
-        client.promptEnd.counted = true;
+      if (!run.compact && !client.promptEnd?.counted) {
+        if (client.promptEnd) client.promptEnd.counted = true;
         this.recordPromptUsage(run, result);
       }
       await this.checkResult(run, result, run.compact?.summary);
       if (run.detached) return undefined;
       if (run.compact || !run.queued.length || run.stopRequested || run.terminated || run.steering) break;
       const { entry, prompt } = run.queued.shift();
-      run.msg.queued = (run.msg.queued || []).filter((x) => x.id !== entry.id);
-      run.translator.pushPart({ type: 'followup', ...entry });
-      m.emit(run, { type: 'meta', queued: run.msg.queued });
-      turn = client.prompt(run.sessionId, prompt);
+      this.promoteFollowup(run, entry);
+      const next = client.promptWithId(run.sessionId, prompt);
+      run.activeTurn = { id: next.id, promise: next.promise, entry: null };
     }
     if (run.compact) {
       const summary = run.compact.summary.trim() || '（上下文已压缩）';
@@ -211,6 +294,8 @@ export class GeminiRunner {
     return {
       client: run.client.state(), sessionId: run.sessionId, images: run.images, queued: run.queued, toolIndex: [...run.toolIndex], autoAllow: [...run.autoAllow],
       compact: run.compact, attemptedModelId: run.attemptedModelId,
+      pendingSteer: run.pendingSteer ? { id: run.pendingSteer.id, entry: run.pendingSteer.entry, prompt: run.pendingSteer.prompt } : null,
+      steerUnsupported: Boolean(run.steerUnsupported),
       approvals: [...run.approvals].map(([id, { index, options, autoKey, requestId }]) => ({ id, index, options, autoKey, requestId })),
     };
   }
@@ -219,12 +304,15 @@ export class GeminiRunner {
     Object.assign(run, {
       sessionId: state.sessionId, queued: state.queued, toolIndex: new Map(state.toolIndex), autoAllow: new Set(state.autoAllow),
       compact: state.compact, attemptedModelId: state.attemptedModelId, geminiService: service,
+      pendingSteer: state.pendingSteer || null, steerUnsupported: Boolean(state.steerUnsupported),
     });
     const client = this.connect(run, { child });
     client.sessionId = run.sessionId;
     run.images = state.images;
     for (const { id, ...a } of state.approvals) this.hold(run, id, a, (result) => client.answer(a.requestId, result));
-    this.follow(run, this.turns(run, client.rejoin(state.client)));
+    const turn = client.rejoinWithId(state.client);
+    run.activeTurn = { id: turn.id, promise: turn.promise, entry: run.pendingSteer?.id === turn.id ? run.pendingSteer.entry : null };
+    this.follow(run, this.turns(run));
   }
 
   /* ---------- what the CLI says ---------- */
@@ -257,6 +345,10 @@ export class GeminiRunner {
 
   update(run, u) {
     if (run.finished) return;
+    if (u.sessionUpdate === 'available_commands_update' && Array.isArray(u.availableCommands)) {
+      run.geminiService?.noteCommands?.(u.availableCommands);
+      return;
+    }
     const text = u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text' ? u.content.text : '';
     if (run.compact) {
       if (u.sessionUpdate === 'usage_update' && Number.isFinite(u.size) && u.size > 0) {
@@ -340,6 +432,7 @@ export class GeminiRunner {
     const a = run.approvals.get(id);
     if (!a) return false;
     run.approvals.delete(id); clearTimeout(a.timer);
+    run.watchdog?.touch();
     if (decision === 'expired') {
       run.msg.parts[a.index].state = 'expired';
       run.translator.updatePart(a.index);
@@ -354,6 +447,7 @@ export class GeminiRunner {
     run.translator.updatePart(a.index);
     a.resolve({ outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } });
     this.manager.onApprovalChange?.(run, id, run.msg.parts[a.index]);
+    if (!run.approvals.size && run.queued.length && this.canLiveSteer(run)) this.flushNextSteer(run);
     return true;
   }
 
@@ -361,6 +455,10 @@ export class GeminiRunner {
     if (run.finished || run.stopRequested || run.terminated || run.steering) return false;
     const prompt = acpContent(content);
     if (this.adapter && !run.images && prompt.some((c) => c.type === 'image')) return false;
+    if (this.canLiveSteer(run)) {
+      this.steerAcp(run, entry, prompt);
+      return true;
+    }
     run.queued.push({ entry, prompt });
     run.msg.queued = [...(run.msg.queued || []), entry];
     this.manager.emit(run, { type: 'meta', queued: run.msg.queued });
@@ -369,6 +467,7 @@ export class GeminiRunner {
 
   drainQueued(run) {
     run.steering = true;
+    run.pendingSteer = null;
     const items = run.queued.splice(0).map((x) => x.entry);
     const rest = (run.msg.queued || []).filter((q) => !items.some((i) => i.id === q.id));
     const all = [...items, ...rest];
@@ -378,12 +477,17 @@ export class GeminiRunner {
   }
 
   withdrawQueued(run, id) {
+    if (run.pendingSteer?.entry?.id === id) return false;
     const idx = run.queued.findIndex((x) => x.entry.id === id);
-    if (idx < 0) return null;
-    const [{ entry }] = run.queued.splice(idx, 1);
-    run.msg.queued = (run.msg.queued || []).filter((q) => q.id !== id);
-    this.manager.emit(run, { type: 'meta', queued: run.msg.queued });
-    return entry;
+    if (idx >= 0) {
+      const [{ entry }] = run.queued.splice(idx, 1);
+      run.msg.queued = (run.msg.queued || []).filter((q) => q.id !== id);
+      this.manager.emit(run, { type: 'meta', queued: run.msg.queued });
+      return entry;
+    }
+    const existing = (run.msg.queued || []).find((q) => q.id === id);
+    if (!existing) return null;
+    return false;
   }
 
   cancel(run) {

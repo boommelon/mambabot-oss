@@ -23,6 +23,7 @@ export const CHAT_WIDTHS = ['narrow', 'normal', 'wide', 'full'];
 export const CENTER_LAYOUTS = ['auto', 'wide', 'compact'];
 export const CENTER_TABS = ['auto', 'daily', 'todos'];
 export const CENTER_ORDER_IDS = ['daily', 'todos', 'memory', 'tasks', 'monitor'];
+export const PROJECT_CHAT_LIMIT_OPTIONS = [3, 5, 10, 0];
 
 const MAX_HISTORY = 30;
 
@@ -46,7 +47,7 @@ export const PRESET_META = {
 };
 
 const DEFAULT_MEMORY_CFG = {
-  enabled: true, autoInject: true, autoDistill: true, distillDays: 3, shareAcrossAgents: true, remoteSync: true,
+  enabled: true, autoInject: true, autoDistill: true, distillDays: 3, shareAcrossAgents: true, remoteSync: true, wikiGraph: true,
 };
 const DEFAULT_GUIDANCE_CFG = { mode: 'auto', stageOverride: null };
 
@@ -57,7 +58,7 @@ export const UI_PRESETS = {
     topbar: { style: 'collapsed', pinned: [] },
     modules: { files: true, terminal: false, browser: false, side: false, daily: false, todos: false, memory: false, tasks: false, monitor: false },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
-    sidebar: { defaultCollapsed: false, showProjects: false, showSearch: true },
+    sidebar: { defaultCollapsed: false, showProjects: false, showSearch: true, projectChatLimit: 5 },
     composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'normal', showTimestamps: false, showModelBadge: false, showToolDetails: false },
     layout: structuredClone(DEFAULT_LAYOUTS.simple),
@@ -71,7 +72,7 @@ export const UI_PRESETS = {
     topbar: { style: 'collapsed', pinned: [] },
     modules: { files: true, terminal: true, browser: true, side: true, daily: true, todos: true, memory: true, tasks: true, monitor: true },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
-    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
+    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true, projectChatLimit: 5 },
     composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
     layout: structuredClone(DEFAULT_LAYOUTS.standard),
@@ -85,7 +86,7 @@ export const UI_PRESETS = {
     topbar: { style: 'icons', pinned: ['files', 'terminal', 'browser', 'side'] },
     modules: { files: true, terminal: true, browser: true, side: true, daily: true, todos: true, memory: true, tasks: true, monitor: true },
     center: { layout: 'wide', defaultTab: 'auto', order: [] },
-    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
+    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true, projectChatLimit: 5 },
     composer: { showPermChip: true, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'wide', showTimestamps: true, showModelBadge: true, showToolDetails: true },
     layout: structuredClone(DEFAULT_LAYOUTS.pro),
@@ -222,6 +223,11 @@ function applyPatch(base, patch, { strict = false } = {}) {
       for (const k of ['defaultCollapsed', 'showProjects', 'showSearch']) {
         if (patch.sidebar[k] !== undefined) next.sidebar[k] = cleanBool(patch.sidebar[k], `sidebar.${k}`, strict, next.sidebar[k]);
       }
+      if (patch.sidebar.projectChatLimit !== undefined) {
+        const n = Number(patch.sidebar.projectChatLimit);
+        if (Number.isInteger(n) && PROJECT_CHAT_LIMIT_OPTIONS.includes(n)) next.sidebar.projectChatLimit = n;
+        else if (strict) throw new UiConfigError(400, `sidebar.projectChatLimit 必须是 ${PROJECT_CHAT_LIMIT_OPTIONS.join(' / ')} 之一`);
+      }
     }
   }
 
@@ -273,7 +279,7 @@ function applyPatch(base, patch, { strict = false } = {}) {
   if (patch.memory !== undefined) {
     if (!isObj(patch.memory)) { if (strict) throw new UiConfigError(400, 'memory 配置格式错误'); }
     else {
-      for (const k of ['enabled', 'autoInject', 'autoDistill', 'shareAcrossAgents', 'remoteSync']) {
+      for (const k of ['enabled', 'autoInject', 'autoDistill', 'shareAcrossAgents', 'remoteSync', 'wikiGraph']) {
         if (patch.memory[k] !== undefined) next.memory[k] = cleanBool(patch.memory[k], `memory.${k}`, strict, next.memory[k]);
       }
       if (patch.memory.distillDays !== undefined) {
@@ -336,7 +342,7 @@ export function buildPlatformCapabilities({ cfg, runtimes = [], uiConfig = defau
     })),
     coreCapabilities: [
       { id: 'multi-runtime', title: '多 AI 服务与跨电脑运行', description: '可按对话或定时任务独立固定 Claude / Codex / Antigravity 及远程电脑 CLI' },
-      { id: 'pluggable-ui', title: '全界面可插拔槽位与 AI 实时定制', description: '20 个控件可在输入栏、+ 菜单、顶栏与折叠菜单间按桌面/手机独立移动排序，AI 经 MCP 毫秒级同步并支持 30 步撤销' },
+      { id: 'pluggable-ui', title: '全界面可插拔槽位与 AI 实时定制', description: `${WIDGET_IDS.length} 个控件可在输入栏、+ 菜单、顶栏与折叠菜单间按桌面/手机独立移动排序，AI 经 MCP 毫秒级同步并支持 30 步撤销` },
       { id: 'reader', title: '内置多格式阅读器与交互沙箱', description: '直接在线阅读 PDF、Office、CSV/表格、代码、HTML 沙箱与音视频' },
       { id: 'collaborative-memory', title: '跨端去中心化共享记忆与定时蒸馏', description: '跨设备与多 AI 厂商共享协作记忆，支持历史回滚与冲突解决' },
     ],
@@ -346,6 +352,7 @@ export function buildPlatformCapabilities({ cfg, runtimes = [], uiConfig = defau
       presets: UI_PRESET_IDS, surfaces: SURFACE_IDS, slots: SLOT_DEFS.map((s) => s.id),
       topbarStyles: TOPBAR_STYLES, topbarTools: TOPBAR_TOOLS, densities: DENSITIES,
       chatWidths: CHAT_WIDTHS, centerLayouts: CENTER_LAYOUTS, centerTabs: CENTER_TABS,
+      projectChatLimits: PROJECT_CHAT_LIMIT_OPTIONS,
     },
   };
 }
@@ -361,11 +368,15 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
   let lastMutation = isV2 ? { actor: rawDisk.updatedBy || 'system', reason: rawDisk.lastReason || '' } : null;
   const rawCfg = isV2 ? rawDisk.config : rawDisk;
   let current = normalizeUiConfig(rawCfg);
-  const rolled = rollOutWidgets(current.layout, rawCfg?.preset, isV2 ? rawDisk.widgets : null);
-  if (rolled) current = normalizeUiConfig({ ...current, layout: rolled });
-  // Files saved before v0.23 get their duplicate entries removed once (ui-layout-migrate.js).
+  // Files saved before v0.23 get their duplicate entries removed once (ui-layout-migrate.js)
+  // before rolling out widgets added in later versions.
   const migrated = rawDisk && !(isV2 && rawDisk.layoutVersion >= LAYOUT_VERSION)
     ? migrateLayout(current.layout, rawCfg?.preset) : null;
+  const recordedWidgets = isV2 ? rawDisk.widgets : null;
+  if (!migrated?.changed) {
+    const rolled = rollOutWidgets(current.layout, rawCfg?.preset, recordedWidgets);
+    if (rolled) current = normalizeUiConfig({ ...current, layout: rolled });
+  }
   const rawHist = await readJson(historyFile, []);
   let historyList = Array.isArray(rawHist) ? rawHist.slice(-MAX_HISTORY) : [];
 
@@ -374,6 +385,21 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
   const serverFeatures = () => ({ browser: Boolean(cfg.browserEnabled), planner: Boolean(cfg.plannerUrl) || cfg.localPlanner !== false, monitor: cfg.monitorEnabled !== false });
   const lifecycle = () => behaviorStore.lifecycle({ store, uiConfig: current });
   let writeChain = Promise.resolve();
+  let lastBehaviorPushAt = 0;
+  const behaviorSnapshot = () => ({ ...behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }), lifecycle: lifecycle() });
+  const behaviorSig = (ins) => `${ins.shouldPrompt}:${ins.suggestions.slice(0, 3).map((s) => `${s.id}@${s.confidence}`).join(',')}`;
+  let lastBehaviorSig = behaviorSig(behaviorSnapshot());
+  const maybePushBehavior = (force = false) => {
+    const ins = behaviorSnapshot();
+    const sig = behaviorSig(ins);
+    const now = Date.now();
+    if (force || (sig !== lastBehaviorSig && now - lastBehaviorPushAt >= 10_000) || (ins.shouldPrompt && now - lastBehaviorPushAt >= 60_000)) {
+      lastBehaviorSig = sig;
+      lastBehaviorPushAt = now;
+      events?.emit('behavior', { insights: ins });
+    }
+    return ins;
+  };
 
   const meta = () => ({ epoch, rev, canUndo: historyList.length > 0, undoDepth: historyList.length });
   const checkRev = (expectedRev) => {
@@ -412,6 +438,10 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
       await writeJsonAtomic(file, envelope);
       await writeJsonAtomic(historyFile, histSnap);
     });
+    if (recordHistory) {
+      behaviorStore.onUiMutation({ kind: 'update', rev });
+      maybePushBehavior(false);
+    }
     return writeChain.then(() => ({ snapshot, prevRev }));
   };
 
@@ -419,24 +449,27 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
     ingest: async (batch) => {
       if (current.telemetry?.enabled === false) return 0;
       const n = await behaviorStore.ingest(batch);
-      if (n > 0) events?.emit('lifecycle', { lifecycle: lifecycle() });
+      if (n > 0) {
+        events?.emit('lifecycle', { lifecycle: lifecycle() });
+        maybePushBehavior(false);
+      }
       return n;
     },
-    insights: () => ({ ...behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }), lifecycle: lifecycle() }),
+    insights: behaviorSnapshot,
     acknowledge: async (args) => {
       const st = await behaviorStore.acknowledge(args);
-      events?.emit('behavior', { insights: behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }) });
+      maybePushBehavior(true);
       return st;
     },
     clear: async () => {
       await behaviorStore.clear();
-      events?.emit('behavior', { insights: behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }) });
+      maybePushBehavior(true);
     },
   };
 
   if (migrated?.changed) {
     const next = clone(current);
-    next.layout = migrated.layout;
+    next.layout = rollOutWidgets(migrated.layout, rawCfg?.preset, recordedWidgets) || migrated.layout;
     syncLegacyProjections(next);
     next.preset = detectPreset(next);
     await commit(next, { actor: 'system', reason: '去掉布局里的重复入口' });
@@ -512,7 +545,9 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
       const diffSlots = diffLayoutSlots(current.layout, restored.layout);
       historyList = historyList.slice(0, idx);
       const label = reason || `已撤销至版本 #${target.rev}`;
+      behaviorStore.onUiMutation({ kind: 'undo', rev });
       const { snapshot, prevRev } = await commit(restored, { actor, reason: label, diffSlots, clientMutationId, recordHistory: false });
+      maybePushBehavior(true);
       return { ok: true, appliedLive: true, ...meta(), prevRev, restoredRev: target.rev, reason: label, uiConfig: snapshot, effectiveSlots: effectiveSlotsSummary(snapshot.layout) };
     },
     reset: async (params = {}, { actor = 'owner', clientMutationId = null } = {}) => {
@@ -529,7 +564,9 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
       }
       const diffSlots = diffLayoutSlots(current.layout, next.layout);
       const reason = String(params?.reason || (scope === 'all' ? '已恢复默认界面配置' : `已恢复${scope === 'touch' ? '手机端' : scope === 'desktop' ? '桌面端' : ''}默认布局`));
+      behaviorStore.onUiMutation({ kind: 'reset', rev });
       const { snapshot, prevRev } = await commit(next, { actor, reason, diffSlots, clientMutationId });
+      maybePushBehavior(true);
       return scope === 'all' && !params?.scope && actor === 'owner'
         ? snapshot
         : { ok: true, appliedLive: true, ...meta(), prevRev, scope, reason, uiConfig: snapshot, effectiveSlots: effectiveSlotsSummary(snapshot.layout) };

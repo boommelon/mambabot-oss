@@ -146,10 +146,11 @@ async function seedAppData(ctx, cookie) {
   await api('POST', '/api/daily/blocks', { date: today, start: '09:30', end: '11:30', title: 'MambaBot v0.21 架构与真机验尸', tasks: ['完成设置与工作台三级钻取', '跑通双端 Playwright E2E 视觉核查'] });
   await api('POST', '/api/daily/blocks', { date: today, start: '14:00', end: '16:00', title: '发布与线上巡检', tasks: ['合并推送双库并部署线上'] });
 
-  // 4. Seed 3 Memory Cards (1 pinned, 1 long body, 1 project)
+  // 4. Seed 3 Wiki Memory Cards (with [[wikilink]] & broken link) + L0 System Kernel starter templates
   await api('POST', '/api/memory/cards', { id: 'real-e2e-rule', title: '前端改动强制真机模拟测试', kind: 'profile', scope: 'shared', pinned: true, tags: ['e2e', 'ux'], body: '凡涉及前端布局、弹窗、多端适配，必须用 Playwright + Chrome 模拟手机与桌面并逐张核查截图。' });
-  await api('POST', '/api/memory/cards', { id: 'slot-architecture', title: 'Slot x Widget 声明式插槽架构决策', kind: 'project', scope: 'shared', pinned: false, tags: ['mambabot', 'slots'], body: LONG_NOTE_1 });
+  await api('POST', '/api/memory/cards', { id: 'slot-architecture', title: 'Slot x Widget 声明式插槽架构决策', kind: 'project', scope: 'shared', pinned: false, tags: ['mambabot', 'slots'], body: `${LONG_NOTE_1}\n\n关联：[[real-e2e-rule]] · 待建：[[pending-wiki-spec]]` });
   await api('POST', '/api/memory/cards', { id: 'ctx-first-principles', title: '多引擎上下文精准计量规范', kind: 'lesson', scope: 'shared', pinned: false, tags: ['context'], body: 'Claude 读单步 assistant.message.usage，Codex 不重复计算 cachedInputTokens 并默认显示剩余 %，Antigravity 读 totalTokens/maxTokens。' });
+  await api('POST', '/api/memory/kernel/apply-templates', {});
 
   // 5. Seed 2 Scheduled Tasks
   await api('POST', '/api/tasks', { name: '每日早间简报', prompt: '整理昨日未完成待办、服务器状态和今日优先事项。', cron: '0 9 * * *', enabled: true, target: 'new' });
@@ -535,15 +536,51 @@ async function runProfile(browser, ctx, seeded, profile) {
   await page.waitForSelector('#memory-dialog[open] .dd-row-main');
   await page.waitForTimeout(200);
   await checkInvariants(page, `${name}:memory-L2`);
-  if (name === 'mobile-light') await shot('08-memory-L2');
+  if (name === 'mobile-light' || name === 'mobile-dark' || name === 'desktop-light') await shot(`08-memory-wiki-${name}`);
   await page.locator('#memory-dialog .dd-row-main', { hasText: '插槽架构决策' }).click();
   await page.waitForSelector('#memory-dialog .dd-detail-body');
-  await checkInvariants(page, `${name}:memory-L3`);
+  await page.waitForSelector('#memory-dialog .mem-wiki-links');
+  await checkInvariants(page, `${name}:memory-L3-wiki`);
+  if (name === 'mobile-light' || name === 'desktop-dark') await shot(`08b-memory-links-${name}`);
+  // Traverse outlink -> backlink -> verify popTo keeps stack acyclic
+  await page.locator('#memory-dialog .mem-link-chip', { hasText: '前端改动强制真机模拟测试' }).click();
+  await page.waitForSelector('#memory-dialog .dd-detail-title:has-text("前端改动强制真机模拟测试")');
+  await page.locator('#memory-dialog .mem-link-chip', { hasText: 'Slot x Widget' }).click();
+  await page.waitForSelector('#memory-dialog .dd-detail-title:has-text("Slot x Widget")');
   await page.click('#memory-back');
-  await page.waitForTimeout(100);
+  await page.waitForSelector('#memory-dialog .mem-search');
+  // Visit Wiki Lint L3
+  await page.locator('#memory-dialog .mem-pill-toggle', { hasText: '体检' }).click();
+  await page.waitForSelector('#memory-dialog .dd-row-main');
+  await checkInvariants(page, `${name}:memory-lint`);
+  await page.click('#memory-back');
+  await page.waitForSelector('#memory-dialog .mem-search');
+  // Visit L0 System Kernel Tab -> preview + inline switch + L3 editor
+  await page.locator('#memory-dialog [role="tab"]', { hasText: '思维内核' }).click();
+  await page.waitForSelector('#memory-dialog .mem-kern-head');
+  await page.waitForTimeout(150);
+  await checkInvariants(page, `${name}:memory-kernel`);
+  await page.locator('#memory-dialog button', { hasText: '预览初始 Prompt' }).click();
+  await page.waitForSelector('#memory-dialog .mem-kern-preview');
+  await checkInvariants(page, `${name}:memory-kernel-preview`);
+  if (name === 'mobile-light' || name === 'mobile-dark' || name === 'desktop-light' || name === 'desktop-dark') await shot(`08c-kernel-${name}`);
+  // Toggle one module switch and verify aria-checked flips cleanly & preview remains open
+  const firstSw = page.locator('#memory-dialog .dd-row-trail .switch').first();
+  assert.equal(await firstSw.getAttribute('aria-checked'), 'true');
+  await firstSw.click();
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('#memory-dialog .dd-row-trail .switch').first().getAttribute('aria-checked'), 'false');
+  await page.waitForSelector('#memory-dialog .mem-kern-preview');
+  await page.locator('#memory-dialog .dd-row-trail .switch').first().click();
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('#memory-dialog .dd-row-trail .switch').first().getAttribute('aria-checked'), 'true');
+  await page.locator('#memory-dialog button', { hasText: '收起初始预览' }).click();
+  // Visit Connect Tab single-CLI picker
   await page.locator('#memory-dialog [role="tab"]', { hasText: '跨端接入' }).click();
   await page.waitForSelector('#memory-dialog .mem-code');
   await checkInvariants(page, `${name}:memory-connect`);
+  await page.locator('#memory-dialog [role="tab"]', { hasText: 'Wiki 知识库' }).click();
+  await page.waitForSelector('#memory-dialog .mem-search');
   await page.locator('#memory-dialog [data-nav-back]').click();
   await page.waitForTimeout(150);
 

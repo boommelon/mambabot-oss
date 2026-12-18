@@ -9,13 +9,22 @@ export const CLI_PATH = /^\/api\/cli(\/|$)/;
 
 const TOOL_RE = /^\/api\/cli\/settings\/(claude|codex|agy)$/;
 
-export async function createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp }) {
+export async function createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp, events = null }) {
   // Codex's reasoning levels are per model: the picker's list is the choice.
   const codexEfforts = () => {
     const e = [...new Set(catalog.modelsFor('codex').flatMap((m) => m.efforts || []))];
     return e.length ? { type: 'enum', enum: e } : {};
   };
-  const settings = await new CliSettings({ cfg, log, hints: { 'codex:model_reasoning_effort': codexEfforts } }).load();
+  const agyEfforts = () => {
+    const e = [...new Set(catalog.modelsFor('gemini').flatMap((m) => m.efforts || []))];
+    return e.length ? { type: 'enum', enum: e } : {};
+  };
+  const settings = await new CliSettings({
+    cfg, log,
+    hints: { 'codex:model_reasoning_effort': codexEfforts, 'agy:@defaultEffort': agyEfforts },
+  }).load();
+  catalog.agyDefaultEffort = () => settings.agyDefaultEffort();
+  settings.onChange = (tool) => { if (tool === 'agy') events?.emit('models', { tool }); };
   const installer = new CliInstaller({ cfg, log, clis, rt });
   runs.cliSettings = settings;
   taskMcp.cliSettings = settings;

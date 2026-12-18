@@ -122,7 +122,9 @@ export function buildTaskDetail(t, { h, timezone, onEdit, onRun, onToggle, onDel
   dl.append(el('dt', '', '目标对话'), el('dd', '', t.target === 'same' ? '写入同一个对话' : '每次新建对话'));
   dl.append(el('dt', '', '任务归属'), el('dd', '', scopeName(t.projectId, h.projects())));
   dl.append(el('dt', '', '执行权限'), el('dd', '', PERM_OPTS.find(([k]) => k === (t.permissionMode || 'inherit'))?.[1] || t.permissionMode));
-  if (t.timeoutSec) dl.append(el('dt', '', '超时上限'), el('dd', '', `${t.timeoutSec} 秒`));
+  const hardSec = t.timeoutSec ?? 3600;
+  const stallSec = t.stallTimeoutSec ?? 600;
+  dl.append(el('dt', '', '超时策略'), el('dd', '', `最长 ${hardSec} 秒 · ${stallSec > 0 ? `无响应 ${stallSec} 秒终止` : '已关闭无响应终止'}`));
   if (t.stats?.total) {
     const rate = Math.round((t.stats.ok / t.stats.total) * 100);
     dl.append(el('dt', '', '历史统计'), el('dd', '', `近 ${t.stats.total} 次 · 成功率 ${rate}%`));
@@ -392,7 +394,10 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   notifySel.value = t?.notifyMode || 'on_error';
 
   const timeoutIn = el('input');
-  timeoutIn.type = 'number'; timeoutIn.min = '60'; timeoutIn.max = '3600'; timeoutIn.value = String(t?.timeoutSec || 600);
+  timeoutIn.type = 'number'; timeoutIn.min = '60'; timeoutIn.max = '14400'; timeoutIn.value = String(t?.timeoutSec ?? 3600);
+  const stallIn = el('input');
+  stallIn.type = 'number'; stallIn.min = '0'; stallIn.max = '3600'; stallIn.value = String(t?.stallTimeoutSec ?? 600);
+  stallIn.placeholder = '0 表示不检测无响应';
 
   const target = el('fieldset', 'radios');
   target.append(el('legend', 'field-label', '结果发到'));
@@ -420,7 +425,8 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     field('模型', model, 'task-model'), field('推理强度', effort, 'task-effort'),
     field('任务归属', projSel, 'task-project'),
     field('权限模式', permSel, 'task-perm'),
-    field('超时上限（秒）', timeoutIn, 'task-timeout'),
+    field('最长运行上限（秒）', timeoutIn, 'task-timeout'),
+    field('无响应超时（秒，0 为关闭）', stallIn, 'task-stall-timeout'),
     field('通知策略', notifySel, 'task-notify'),
     target, enabledLab, err, actions,
   );
@@ -439,7 +445,8 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
       } : {}),
       projectId: projSel.value || null,
       permissionMode: permSel.value || 'inherit',
-      timeoutSec: Number(timeoutIn.value) || 600,
+      timeoutSec: Number(timeoutIn.value) || 3600,
+      stallTimeoutSec: stallIn.value === '' ? 600 : Math.max(0, Math.round(Number(stallIn.value) || 0)),
       notifyMode: notifySel.value || 'on_error',
       target: form.querySelector('input[name="task-target"]:checked')?.value || 'new',
     };

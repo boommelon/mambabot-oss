@@ -1,6 +1,10 @@
 import { homedir } from 'node:os';
 import { realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
+import { profilesRoot } from './gemini-accounts.js';
+import { resolveUserPath, within } from './path-resolve.js';
+
+export { within };
 
 // Files a reply points at can live anywhere on the host (/tmp screenshots, another checkout).
 // The owner's web login already has a terminal, so reading them adds no new power; what this
@@ -18,7 +22,21 @@ export class FileAccessError extends Error {
   }
 }
 
-export const within = (path, root) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+/** Shared credential and system directory denylist derived from `cfg` (including dynamic Gemini profiles). */
+export function hostDeniedDirs(cfg) {
+  const home = homedir();
+  const geminiDirs = (cfg.geminiAccounts || []).map((a) => a.dir).filter((d) => typeof d === 'string' && d);
+  return [...new Set([
+    cfg.configDir, cfg.dataDir, cfg.geminiDir, cfg.codexHome, join(home, '.codex'), join(home, '.gemini'), join(home, '.ssh'), join(home, '.claude'), join(home, '.config', 'gh'),
+    join(home, '.config', 'gcloud'), join(home, '.mozilla'), join(home, '.config', 'google-chrome'), join(home, '.config', 'chromium'),
+    join(home, '.config', 'BrowserOS'), join(home, '.local', 'share', 'keyrings'),
+    ...(cfg.browserProfile ? [cfg.browserProfile] : []),
+    ...(cfg.claudeAccounts || []).map((a) => a.dir).filter(Boolean),
+    ...(cfg.geminiDir || cfg.geminiProfilesDir ? [profilesRoot(cfg)] : []),
+    ...geminiDirs,
+    '/proc', '/sys', '/dev', '/run', '/boot', '/root', '/etc/ssh',
+  ].filter((d) => typeof d === 'string' && d))];
+}
 
 /** True when a path (relative parts) names a secret file or passes through a hidden folder. */
 export function secretParts(parts) {
@@ -27,29 +45,28 @@ export function secretParts(parts) {
 
 export class HostFiles {
   constructor(cfg) {
-    const home = homedir();
     this.cfg = cfg;
-    this.denied = [
-      cfg.configDir, cfg.dataDir, cfg.geminiDir, cfg.codexHome, join(home, '.codex'), join(home, '.gemini'), join(home, '.ssh'), join(home, '.claude'), join(home, '.config', 'gh'),
-      join(home, '.config', 'gcloud'), join(home, '.mozilla'), join(home, '.config', 'google-chrome'), join(home, '.config', 'chromium'),
-      join(home, '.config', 'BrowserOS'), join(home, '.local', 'share', 'keyrings'),
-      ...(cfg.browserProfile ? [cfg.browserProfile] : []),
-      // The default account has no dir of its own (it is ~/.claude, already listed).
-      ...(cfg.claudeAccounts || []).map((a) => a.dir).filter(Boolean),
-      ...(cfg.geminiAccounts || []).map((a) => a.dir).filter(Boolean),
-      '/proc', '/sys', '/dev', '/run', '/boot', '/root', '/etc/ssh',
-    ].filter((d) => typeof d === 'string' && d);
     // Antigravity stores user-facing artifacts & scratch images under <geminiDir>/antigravity(-cli)/brain,
     // while OAuth tokens sit alongside it. Carve out only the brain subtrees (secretParts + .system_generated
     // remain blocked, and symlinks escaping brain/ resolve via realpath before check()).
-    const geminiRoots = [...new Set([
-      cfg.geminiDir, join(home, '.gemini'), ...(cfg.geminiAccounts || []).map((a) => a.dir),
-    ].filter((d) => typeof d === 'string' && d))];
-    this.allowedRoots = geminiRoots;
     this.allowedSuffixes = [['antigravity-cli', 'brain'], ['antigravity', 'brain']];
+    this.sync();
+  }
+
+  /** Antigravity profiles can be added while running (gemini-accounts.js): re-derive the lists. */
+  sync() {
+    const dirs = (this.cfg.geminiAccounts || []).map((a) => a.dir).filter((d) => typeof d === 'string' && d);
+    const sig = dirs.join('\0');
+    if (sig === this.syncedSig) return;
+    this.syncedSig = sig;
+    this.denied = hostDeniedDirs(this.cfg);
+    this.allowedRoots = [...new Set([this.cfg.geminiDir, join(homedir(), '.gemini'), ...dirs].filter((d) => typeof d === 'string' && d))];
+    this.allowedCache = null;
+    this.deniedCache = null;
   }
 
   async allowedReal() {
+    this.sync();
     if (!this.allowedCache) {
       const roots = (await Promise.all(this.allowedRoots.map(async (d) => {
         const r = await realpath(d).catch(() => resolve(d));
@@ -61,6 +78,7 @@ export class HostFiles {
   }
 
   async deniedReal() {
+    this.sync();
     this.deniedCache ||= (await Promise.all(this.denied.map(async (d) => {
       const r = await realpath(d).catch(() => resolve(d));
       return r === resolve(d) ? [r] : [r, resolve(d)];
@@ -80,21 +98,12 @@ export class HostFiles {
    * (the chat's working directory). Returns the real path of an existing file or directory.
    */
   async locate(raw, base = this.cfg.claudeCwd) {
-    let text = String(raw ?? '').trim();
-    if (/^file:\/\//i.test(text)) {
-      try { text = decodeURIComponent(new URL(text).pathname); } catch { throw new FileAccessError(400, '路径格式不正确'); }
-    }
-    text = text.replace(/^~(?=$|\/)/, homedir());
-    if (!text || text.includes('\0')) throw new FileAccessError(400, '缺少文件路径');
-    const joined = isAbsolute(text) ? resolve(text) : resolve(base, text);
-    let real;
-    try {
-      real = await realpath(joined);
-    } catch {
-      throw new FileAccessError(404, `文件不存在：${raw}`);
-    }
-    await this.check(real);
-    return real;
+    return resolveUserPath(raw, {
+      base,
+      notFoundMessage: `文件不存在：${raw}`,
+      onError: (status, message) => new FileAccessError(status, message),
+      checkReal: (real) => this.check(real),
+    });
   }
 
   /** Like locate(), but the result must be a regular file. */

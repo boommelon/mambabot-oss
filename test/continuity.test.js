@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSafeUiMcpTool } from '../src/ui-mcp.js';
 import { isSafeSnippetTool } from '../src/snippets.js';
@@ -8,10 +10,14 @@ import { client, makeDirs, startApp, until } from './helpers.js';
 
 async function setup(t, gemini = false) {
   const dirs = await makeDirs();
+  const codexHome = join(dirs.root, 'codex');
+  const geminiDir = join(dirs.root, 'gemini');
+  await mkdir(codexHome, { recursive: true });
+  if (gemini) await mkdir(geminiDir, { recursive: true });
   const fake = (name) => [fileURLToPath(new URL(`./fixtures/fake-${name}.mjs`, import.meta.url))];
   const ctx = await startApp(dirs, {
-    durableRuns: false, codexBin: process.execPath, codexPrefixArgs: fake('codex'), codexHome: dirs.root,
-    ...(gemini ? { geminiBin: process.execPath, geminiPrefixArgs: fake('gemini'), geminiDir: dirs.root, geminiEmail: 'fake@example.test' } : {}),
+    durableRuns: false, codexBin: process.execPath, codexPrefixArgs: fake('codex'), codexHome,
+    ...(gemini ? { geminiBin: process.execPath, geminiPrefixArgs: fake('gemini'), geminiDir, geminiEmail: 'fake@example.test' } : {}),
   });
   t.after(async () => { await ctx.app.close(); await dirs.cleanup(); });
   const c = await client(ctx);

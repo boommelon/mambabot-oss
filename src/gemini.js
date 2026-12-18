@@ -7,12 +7,13 @@ import {
   VERIFICATION_ERROR, VERIFICATION_REQUIRED, buildGeminiEnv, detectGeminiFlavor, ensureShadowHome,
   geminiModels, isGeminiModel, normalizeGeminiUsage, splitGeminiModelId, usesGeminiEnvAuth,
 } from './gemini-protocol.js';
+import { normalizeVendorCommands } from './vendor-caps.js';
 
 export { AcpClient };
 export { GeminiRunner } from './gemini-runner.js';
 export {
-  acpContent, acpToolOutput, buildGeminiEnv, detectGeminiFlavor, geminiContext, geminiModels,
-  geminiSessionPlan, historyText, normalizeAcpTool, normalizeGeminiUsage, resolveGeminiMode,
+  acpContent, acpToolOutput, applyGeminiDefaultEffort, buildGeminiEnv, detectGeminiFlavor, geminiContext, geminiModels,
+  geminiSessionPlan, historyText, nearestGeminiEffort, normalizeAcpTool, normalizeGeminiUsage, resolveGeminiMode,
   resolveGeminiSelection, splitGeminiModelId, usesGeminiEnvAuth,
 } from './gemini-protocol.js';
 
@@ -37,6 +38,7 @@ export class GeminiService {
     this.remote = Boolean(cfg.geminiSpawn);
     this.flavor = detectGeminiFlavor(cfg);
     this.models = [];
+    this.commandsList = [];
     this.defaultEffort = null;
     const suffix = accountId ? `-${createHash('sha1').update(String(accountId)).digest('hex').slice(0, 10)}` : '';
     this.statePath = this.remote ? null : join(cfg.configDir, `gemini-state${suffix}.json`);
@@ -52,6 +54,11 @@ export class GeminiService {
 
   get email() { return this.detectedEmail || (!this.accountId ? this.cfg.geminiEmail : '') || ''; }
   get plan() { return this.tier || (!this.accountId ? this.cfg.geminiPlan : '') || ''; }
+  commands() { return this.commandsList || []; }
+  noteCommands(list) {
+    const norm = normalizeVendorCommands(list, { source: this.flavor === 'gemini-cli' ? 'gemini-cli' : 'gemini', defaultKind: 'command', defaultPrefix: '/' });
+    if (norm.length) this.commandsList = norm;
+  }
 
   blockedSet() {
     const now = Date.now();
@@ -173,6 +180,8 @@ export class GeminiService {
         this.defaultModel = def.value;
         this.defaultEffort = def.defaultEffort || null;
         this.fetchedAt = new Date().toISOString();
+        const cmds = await client.waitForCommands(400);
+        if (cmds) this.noteCommands(cmds);
       } finally { client.close(); }
     })().finally(() => { this.probing = null; });
     return this.probing;

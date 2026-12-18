@@ -9,6 +9,7 @@ import { addContextPopSection, onContextMeterChange } from './context-meter.js';
 
 const NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' };
 const COMPACT = '@compactAt';
+const DEFAULT_EFFORT = '@defaultEffort';
 const SHOW_MAX = 40;
 
 /** `claude`, `codex@pc`, `gemini:acct` … → the CLI whose settings apply, or null. */
@@ -124,7 +125,7 @@ function fieldRow(f, save, { featured = false } = {}) {
 }
 
 /** Settings › AI 服务 › <CLI> 设置. */
-function cliSettingsPage(tool, section) {
+function cliSettingsPage(tool, section, h) {
   const slot = el('div', 'set-slot cli-set');
   let view = null;
   let query = '';
@@ -133,6 +134,7 @@ function cliSettingsPage(tool, section) {
     try {
       const r = await call(`/api/cli/settings/${tool}`, { method: 'PUT', body: { key: f.key, value } });
       view = r.view;
+      if (f.key === DEFAULT_EFFORT) h?.reloadModels?.();
       toast(`${f.label || f.key}：${value === null ? '已恢复默认' : `已设为 ${shown(r.changed.value)}${f.unit || ''}`}，从下一条回复起生效`);
     } catch (err) {
       if (err.status !== 401) toast(err.message);
@@ -178,7 +180,7 @@ function cliSettingsPage(tool, section) {
 }
 
 export const CLI_SUBPAGES = Object.fromEntries(Object.entries(NAMES).map(([tool, name]) => [
-  `cli-${tool}`, { parent: 'ai', title: `${name} 设置`, build: (sec) => [cliSettingsPage(tool, sec)] },
+  `cli-${tool}`, { parent: 'ai', title: `${name} 设置`, build: (sec, h) => [cliSettingsPage(tool, sec, h)] },
 ]));
 
 /** 「CLI 设置」 on a service row of Settings › AI 服务 (any computer: the settings go with the CLI). */

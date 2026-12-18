@@ -8,8 +8,9 @@ import { SAFE_UI_MCP_TOOLS } from './ui-mcp.js';
 import { SAFE_SNIPPET_TOOLS } from './snippets.js';
 
 const READONLY_TASK_TOOLS = [
-  'list_scheduled_tasks', 'list_task_runs', 'list_todos',
-  'get_behavior_insights', 'memory_list', 'memory_read', 'memory_search', 'memory_distill_status',
+  'list_scheduled_tasks', 'list_task_runs', 'list_todos', 'list_projects',
+  'get_behavior_insights', 'memory_list', 'memory_read', 'memory_search', 'memory_lint', 'memory_distill_status',
+  'system_kernel_get',
 ];
 
 /**

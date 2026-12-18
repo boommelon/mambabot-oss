@@ -24,10 +24,14 @@ function staticCommands() {
   const ctxLbl = formatContextLabels(getContextMeter());
   return [
     { id: 'new-chat', group: '常用动作', icon: 'plus', label: '新建对话', hint: 'Ctrl+Shift+O', run: () => h.newChat?.() },
+    ...(!convId ? [
+      { id: 'handoff-resume', group: '常用动作', icon: 'file-text', label: '从交接文档继续', hint: '/handoff', run: () => h.openHandoff?.({ focusContinue: true }) },
+    ] : []),
     ...(convId ? [
       { id: 'find-chat', group: '当前对话', icon: 'search', label: '在当前对话中搜索消息', hint: 'Cmd/Ctrl+F', run: () => openChatFind() },
       { id: 'fork-chat', group: '当前对话', icon: 'git-branch', label: '从此分叉为独立新对话', hint: 'Fork', run: () => h.forkCurrent?.() },
       { id: 'compact-chat', group: '当前对话', icon: 'collapse', label: '压缩当前对话上下文', hint: '/compact', run: () => h.sendCommand?.('/compact') },
+      { id: 'handoff-chat', group: '当前对话', icon: 'file-text', label: '让当前 AI 写交接文档', hint: '/handoff', run: () => h.openHandoff?.() },
       { id: 'status-chat', group: '当前对话', icon: 'gauge', label: '查看上下文与花费详情', hint: ctxLbl.short || '/status', run: () => h.openStatus?.() },
       { id: 'export-chat', group: '当前对话', icon: 'download', label: '导出当前对话为 Markdown', run: () => h.exportCurrent?.() },
       { id: 'panel-cp', group: '当前对话', icon: 'undo', label: '查看对话文件快照与回滚', run: () => h.openGitPanel?.({ tab: 'checkpoints' }) },

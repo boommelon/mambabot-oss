@@ -74,6 +74,27 @@ export function createDrillStack({ host, titleEl, backBtn, backLabelEl = null, d
     return true;
   }
 
+  /** Pops back to an existing frame id (prevents A->B->A cycles when traversing Wiki links). */
+  function popTo(id) {
+    const idx = frames.findIndex((f) => f.id === id);
+    if (idx < 0 || idx === frames.length - 1) return false;
+    while (frames.length - 1 > idx) {
+      const leaving = frames.pop();
+      runCleanup(leaving);
+    }
+    mountTop(true);
+    return true;
+  }
+
+  /** Replaces the top frame without growing stack depth (used when graph hops go deep). */
+  function replace(frame) {
+    if (!frames.length) { push(frame); return; }
+    const leaving = frames.pop();
+    runCleanup(leaving);
+    frames.push({ ...frame, scrollTop: 0, cleanup: null });
+    mountTop(false);
+  }
+
   function rerender() {
     const top = frames[frames.length - 1];
     if (!top || !host) return;
@@ -99,6 +120,8 @@ export function createDrillStack({ host, titleEl, backBtn, backLabelEl = null, d
     reset,
     push,
     pop,
+    popTo,
+    replace,
     rerender,
     depth: () => frames.length,
     top: () => frames[frames.length - 1] || null,

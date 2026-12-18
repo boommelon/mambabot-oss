@@ -20,11 +20,16 @@ const approvals = new Map();
 const store = join(process.env.CODEX_HOME || '/tmp', 'fake-codex-threads.json');
 const threads = existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : {};
 const save = () => writeFileSync(store, JSON.stringify(threads));
+const enableSteer = process.argv.includes('--enable-steer');
 let threadId = null;
+let threadServiceTier = null;
+let lastTurnServiceTier = null;
 let serial = 0, active, timer;
+let steeredTexts = [];
 const newThread = (turns = []) => { threadId = `thread-${Object.keys(threads).length + 1}`; threads[threadId] = turns; save(); return { thread: { id: threadId } }; };
 const models = [{ id: 'codex-test', model: 'codex-test', displayName: 'Codex Test', isDefault: true,
-  supportedReasoningEfforts: ['low', 'high', 'ultra'].map(reasoningEffort => ({ reasoningEffort })) }];
+  supportedReasoningEfforts: ['low', 'high', 'ultra'].map(reasoningEffort => ({ reasoningEffort })),
+  serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x speed, increased usage' }] }];
 function finish(text, status = 'completed', error = null) {
   if (!active) return;
   if (text) {
@@ -69,12 +74,20 @@ input.on('line', line => {
       return reply(message.id, { outcome: 'reset' });
     }
     case 'model/list': return reply(message.id, { data: models, nextCursor: null });
-    case 'thread/start': return reply(message.id, { ...newThread(), model: message.params.model });
+    case 'skills/list': return reply(message.id, { data: [{ cwd: '/tmp', skills: [
+      { name: 'code-review', description: '代码审查与重构检查', enabled: true },
+      { name: 'release-notes', description: '发布日志与变更整理', enabled: true },
+    ] }] });
+    case 'collaborationMode/list': return reply(message.id, { data: [{ name: 'Default', mode: 'default' }, { name: 'Plan', mode: 'plan' }] });
+    case 'thread/start':
+      threadServiceTier = message.params.serviceTier ?? null;
+      return reply(message.id, { ...newThread(), model: message.params.model, serviceTier: threadServiceTier || 'default' });
     case 'thread/resume': {
       if (!threads[message.params.threadId]) return send({ id: message.id, error: { code: -32600, message: 'no rollout found' } });
       threadId = message.params.threadId;
+      if ('serviceTier' in message.params) threadServiceTier = message.params.serviceTier ?? null;
       notify('thread/tokenUsage/updated', { threadId, tokenUsage: { total: { inputTokens: 400 * threads[threadId].length, cachedInputTokens: 100 * threads[threadId].length, outputTokens: 5 * threads[threadId].length, totalTokens: 0 }, modelContextWindow: 110000 } });
-      return reply(message.id, { thread: { id: threadId }, model: message.params.model });
+      return reply(message.id, { thread: { id: threadId }, model: message.params.model, serviceTier: threadServiceTier || 'default' });
     }
     case 'thread/fork': {
       const turns = threads[message.params.threadId];
@@ -94,12 +107,23 @@ input.on('line', line => {
     }
     case 'turn/start': {
       active = `turn-${process.pid}-${++serial}`;
+      steeredTexts = [];
+      lastTurnServiceTier = 'serviceTier' in message.params ? (message.params.serviceTier ?? null) : threadServiceTier;
       const before = threads[threadId].length;
       threads[threadId].push(active); save();
       reply(message.id, { turn: { id: active, status: 'inProgress' } });
       notify('turn/started', { threadId, turn: { id: active, status: 'inProgress' } });
       const text = message.params.input.filter(p => p.type === 'text').at(-1)?.text || '';
       if (text.includes('MAMBABOT_READY')) return finish('MAMBABOT_READY');
+      if (text === 'tier?') return finish(`TIER:${threadServiceTier ?? 'standard'}/${lastTurnServiceTier ?? 'standard'}`);
+      if (text === 'steer-slow') {
+        notify('item/started', { threadId, turnId: active, item: { id: `tool-${active}`, type: 'commandExecution', command: 'echo working', cwd: '/tmp', status: 'inProgress' } });
+        timer = setTimeout(() => {
+          notify('item/completed', { threadId, turnId: active, item: { id: `tool-${active}`, type: 'commandExecution', command: 'echo working', cwd: '/tmp', status: 'completed' } });
+          finish(`STEERED:${steeredTexts.join('|') || 'none'}`);
+        }, 1200);
+        return;
+      }
       if (text === 'history') return finish(`THREAD:${threadId} TURNS:${before} FIRST:${message.params.input[0].text}`);
       if (text === 'capture input') return finish(JSON.stringify(message.params.input));
       if (message.params.input.length === 1 && text.startsWith('btw ')) return finish(`SIDE:${threadId}:${before}`);
@@ -141,6 +165,25 @@ input.on('line', line => {
         return send({ id, method: 'item/commandExecution/requestApproval', params: { threadId, turnId: active, itemId: item.id, command: item.command, cwd: '/tmp' } });
       }
       return finish(`CODEX:${text}`);
+    }
+    case 'turn/steer': {
+      if (!enableSteer) return send({ id: message.id, error: { code: -32601, message: 'Unsupported fixture request' } });
+      if (!active || (message.params.expectedTurnId && message.params.expectedTurnId !== active)) {
+        return send({ id: message.id, error: { code: -32602, message: 'No active turn to steer' } });
+      }
+      const steered = (message.params.input || []).filter(p => p.type === 'text').map(p => p.text).join(' ');
+      steeredTexts.push(steered);
+      const cid = message.params.clientUserMessageId || null;
+      reply(message.id, { turnId: active });
+      const item = { id: `um-${++serial}`, type: 'userMessage', content: message.params.input || [], ...(cid ? { clientId: cid } : {}) };
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        notify('item/started', { threadId, turnId: active, item });
+        notify('item/completed', { threadId, turnId: active, item });
+        notify('item/completed', { threadId, turnId: active, item: { id: `tool-${active}`, type: 'commandExecution', command: 'echo working', cwd: '/tmp', status: 'completed' } });
+        finish(`STEERED:${steeredTexts.join('|')}`);
+      }, Number(process.env.FAKE_STEER_DELAY_MS || 90));
+      return;
     }
     case 'turn/interrupt': clearTimeout(timer); reply(message.id, {}); return finish('', 'interrupted');
     default: return send({ id: message.id, error: { code: -32601, message: 'Unsupported fixture request' } });

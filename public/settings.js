@@ -25,6 +25,7 @@ import { doctorSection, extensionsSection } from './ecosystem-ui.js';
 import { failoverPage, failoverRow } from './failover.js';
 import { trackEvent } from './behavior.js';
 import { snippetsSection } from './snippets-settings.js';
+import { handoffSettingsSection } from './handoff-settings.js';
 import { getCachedUsageGlance, usagePane } from './usage.js';
 import { CLI_SUBPAGES, cliInstallSection, cliRecoverySection } from './cli-settings.js';
 
@@ -46,6 +47,7 @@ const SUBPAGES = {
   extensions: { parent: 'ai', title: '扩展、MCP 与技能', build: (sec, h) => [extensionsSection(sec, h)] },
   'memory-cfg': { parent: 'ai', title: '共享协作记忆与蒸馏', build: (sec, h) => [memorySettingsSection(sec, h)] },
   snippets: { parent: 'ai', title: '常用 Prompt 模板', build: (sec, h) => [snippetsSection(sec, h)] },
+  'handoff-doc': { parent: 'ai', title: '交接文档模板', build: (sec, h) => [handoffSettingsSection(sec, h)] },
   policy: { parent: 'security', title: '工具权限规则与审计', build: (sec, h) => [policyAuditSection(sec, h)] },
   shares: { parent: 'security', title: '已分享的对话', build: (sec, h) => [sharesSection(sec, h)] },
   behavior: { parent: 'security', title: '本机交互习惯与优化', build: (sec, h) => [behaviorSettingsSection(sec, h)] },
@@ -121,6 +123,12 @@ const TABS = [
             title: '常用 Prompt 模板',
             subtitle: '输入 /p 或按 Ctrl/⌘ + K 插入',
             onClick: () => nav.openSub('snippets'),
+          }),
+          drillRow({
+            iconName: 'file-text',
+            title: '交接文档模板',
+            subtitle: '一键让当前 AI 整理交接文档（/handoff）',
+            onClick: () => nav.openSub('handoff-doc'),
           }),
         ]),
       ];

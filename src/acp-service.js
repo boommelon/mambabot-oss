@@ -1,6 +1,7 @@
 import { AcpClient } from './acp-client.js';
 import { AcpError } from './acp-errors.js';
 import { acpAdapter } from './acp-adapters.js';
+import { discoverAcpServiceTiers, normalizeVendorCommands } from './vendor-caps.js';
 
 function options(xs) {
   return Array.isArray(xs) ? xs.flatMap((x) => Array.isArray(x?.options) ? x.options : [x]) : [];
@@ -10,11 +11,16 @@ function options(xs) {
 export function acpModels(session) {
   const config = (Array.isArray(session?.configOptions) ? session.configOptions : []).find((c) => c?.category === 'model' && c.type === 'select');
   const source = config ? options(config.options) : options(session?.models?.availableModels);
+  const tierSpec = discoverAcpServiceTiers(session);
   const models = [];
   for (const m of source) {
     const value = config ? m?.value : m?.modelId;
     if (typeof value !== 'string' || !value || models.some((x) => x.value === value)) continue;
-    models.push({ value, displayName: typeof m.name === 'string' ? m.name : value, efforts: [], resolvedModel: value });
+    models.push({
+      value, displayName: typeof m.name === 'string' ? m.name : value, efforts: [], resolvedModel: value,
+      ...(tierSpec.serviceTiers.length ? { serviceTiers: tierSpec.serviceTiers, serviceTierConfigId: tierSpec.configId } : {}),
+      ...(tierSpec.defaultServiceTier ? { defaultServiceTier: tierSpec.defaultServiceTier } : {}),
+    });
   }
   const current = config?.currentValue ?? session?.models?.currentModelId;
   if (!models.length) models.push({ value: 'default', displayName: 'CLI 默认模型', efforts: [] });
@@ -40,8 +46,16 @@ export class AcpService {
     this.host = host;
     this.hosts = hosts;
     this.models = [];
+    this.commandsList = [];
+    this.supportsSteer = false;
     this.defaultModel = 'default';
     this.availability = { state: 'unknown', message: '等待 CLI 检查', checkedAt: null };
+  }
+
+  commands() { return this.commandsList || []; }
+  noteCommands(list) {
+    const norm = normalizeVendorCommands(list, { source: this.adapter?.id || 'acp', defaultKind: 'command', defaultPrefix: '/' });
+    if (norm.length) this.commandsList = norm;
   }
 
   async get({ force = false } = {}) {
@@ -79,6 +93,7 @@ export class AcpService {
       const info = await client.initialize();
       const version = info?.agentInfo?.version;
       this.version = typeof version === 'string' ? version.match(/^\d+\.\d+\.\d+/)?.[0] || null : null;
+      this.supportsSteer = info?.agentCapabilities?.promptCapabilities?.steer === true;
       const methods = Array.isArray(info?.authMethods) ? info.authMethods : [];
       this.auth = {
         protocol: methods.some((x) => x?.id && (x.type ?? 'agent') === 'agent'),
@@ -90,6 +105,8 @@ export class AcpService {
       this.availability = {
         state: 'ready', message: 'ACP 会话连接正常', checkedAt: this.fetchedAt, auth: this.auth,
       };
+      const cmds = await client.waitForCommands(400);
+      if (cmds) this.noteCommands(cmds);
       return this.availability;
     } finally { client.close(); }
   }

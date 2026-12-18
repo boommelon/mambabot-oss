@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { writeJsonAtomic } from '../src/fsutil.js';
 import { join } from 'node:path';
 import {
-  acpContent, geminiModels, historyText, normalizeAcpTool, normalizeGeminiUsage,
-  resolveGeminiSelection, splitGeminiModelId, GeminiService,
+  acpContent, applyGeminiDefaultEffort, geminiModels, historyText, nearestGeminiEffort,
+  normalizeAcpTool, normalizeGeminiUsage, resolveGeminiSelection, splitGeminiModelId, GeminiService,
 } from '../src/gemini.js';
 import { login, makeDirs, readEvents, request, startApp, textOf, finalStatus } from './helpers.js';
 
@@ -54,6 +54,14 @@ test('ACP content conversion, base-model + effort grouping, quota parsing, and t
     ['claude-opus-5-5', ['high']],
   ]);
   assert.equal(resolveGeminiSelection(grouped, null, 'gemini-4-neon', 'xhigh').modelId, 'gemini-4-neon-xhigh');
+  assert.equal(resolveGeminiSelection(grouped, null, 'gemini-4-neon', null, { defaultEffort: 'xhigh' }).modelId, 'gemini-4-neon-xhigh');
+  assert.equal(resolveGeminiSelection(grouped, null, 'gemini-4-carbon', null, { defaultEffort: 'xhigh' }).modelId, 'gemini-4-carbon-high');
+  assert.equal(nearestGeminiEffort('xhigh', ['low', 'medium', 'high']), 'high');
+  assert.equal(nearestGeminiEffort('low', ['medium', 'high']), 'medium');
+  const projected = applyGeminiDefaultEffort(grouped, 'xhigh');
+  assert.equal(projected.find((m) => m.value === 'gemini-4-neon').defaultEffort, 'xhigh');
+  assert.equal(projected.find((m) => m.value === 'gemini-4-carbon').defaultEffort, 'high');
+  assert.equal(projected.find((m) => m.value === 'gemini-pro-orchestrator').defaultEffort, undefined);
   assert.deepEqual(resolveGeminiSelection(grouped, null, 'gemini-4-carbon-medium', null), {
     model: 'gemini-4-carbon', effort: 'medium', modelId: 'gemini-4-carbon-medium',
   });

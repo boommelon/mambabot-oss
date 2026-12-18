@@ -2,6 +2,10 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { claudeEnv } from './claude-accounts.js';
+import { applyGeminiDefaultEffort } from './gemini-protocol.js';
+import { resolveServiceTier } from './vendor-caps.js';
+
+const MODELS_SCHEMA_VERSION = 2;
 
 // The model list comes from the Claude CLI itself: its `initialize` control response lists
 // exactly the models this account and runtime accept, with their supported effort levels.
@@ -17,14 +21,20 @@ export function normalizeModels(list) {
   if (!Array.isArray(list)) return [];
   return list
     .filter((m) => m && typeof m.value === 'string' && m.value)
-    .map((m) => ({
-      value: m.value,
-      resolvedModel: String(m.resolvedModel || m.value),
-      displayName: String(m.displayName || m.value),
-      description: String(m.description || ''),
-      efforts: m.supportsEffort && Array.isArray(m.supportedEffortLevels)
-        ? m.supportedEffortLevels.filter((e) => typeof e === 'string' && EFFORT_ID.test(e)) : [],
-    }));
+    .map((m) => {
+      const serviceTiers = m.supportsFastMode
+        ? [{ id: 'fast', name: 'Fast', description: '快速输出模式（更高额度消耗）' }]
+        : [];
+      return {
+        value: m.value,
+        resolvedModel: String(m.resolvedModel || m.value),
+        displayName: String(m.displayName || m.value),
+        description: String(m.description || ''),
+        efforts: m.supportsEffort && Array.isArray(m.supportedEffortLevels)
+          ? m.supportedEffortLevels.filter((e) => typeof e === 'string' && EFFORT_ID.test(e)) : [],
+        ...(serviceTiers.length ? { serviceTiers } : {}),
+      };
+    });
 }
 
 export class ModelCatalog {
@@ -35,6 +45,7 @@ export class ModelCatalog {
     this.provider = () => 'claude';
     this.gemini = null;
     this.geminiOf = null;
+    this.agyDefaultEffort = () => null;
     this.codex = null;
     // Model lists of the services on the owner's other computers (RemoteServices), by `service@host`.
     this.remote = null;
@@ -52,7 +63,8 @@ export class ModelCatalog {
       this.fetchedAt = saved.fetchedAt;
     }
     if (saved?.contextWindows && typeof saved.contextWindows === 'object') this.contextWindows = saved.contextWindows;
-    if (!this.models.length || Date.now() - Date.parse(this.fetchedAt || 0) > REFRESH_MS) {
+    const staleSchema = (saved?.schemaVersion || 1) < MODELS_SCHEMA_VERSION;
+    if (!this.models.length || staleSchema || Date.now() - Date.parse(this.fetchedAt || 0) > REFRESH_MS) {
       this.refresh().catch((err) => this.log.warn('读取模型列表失败', err.message));
     }
   }
@@ -62,7 +74,7 @@ export class ModelCatalog {
     if (!resolvedModel || !Number.isFinite(win) || win <= 0) return;
     if (this.contextWindows[resolvedModel] === win) return;
     this.contextWindows[resolvedModel] = Math.round(win);
-    writeJsonAtomic(this.path, { models: this.models, contextWindows: this.contextWindows, fetchedAt: this.fetchedAt }).catch(() => {});
+    writeJsonAtomic(this.path, { schemaVersion: MODELS_SCHEMA_VERSION, models: this.models, contextWindows: this.contextWindows, fetchedAt: this.fetchedAt }).catch(() => {});
   }
 
   contextWindowOf(model, provider = 'claude') {
@@ -83,7 +95,7 @@ export class ModelCatalog {
     if (changed || !this.savedRecently) {
       this.savedRecently = true;
       setTimeout(() => { this.savedRecently = false; }, 60000).unref?.();
-      writeJsonAtomic(this.path, { models, contextWindows: this.contextWindows, fetchedAt: this.fetchedAt }).catch(() => {});
+      writeJsonAtomic(this.path, { schemaVersion: MODELS_SCHEMA_VERSION, models, contextWindows: this.contextWindows, fetchedAt: this.fetchedAt }).catch(() => {});
     }
   }
 
@@ -113,19 +125,25 @@ export class ModelCatalog {
 
   /** `provider` is a service, `gemini:<dir>`, or `service@host` for one on the owner's other computers. */
   modelsFor(provider = this.provider()) {
-    if (String(provider).includes('@')) return this.remote?.modelsFor(provider) || [];
-    return provider !== 'claude' ? this.serviceFor(provider)?.models || [] : this.models;
+    const key = String(provider || '');
+    const raw = key.includes('@') ? (this.remote?.modelsFor(key) || []) : (key !== 'claude' ? this.serviceFor(key)?.models || [] : this.models);
+    if (/^gemini(?:[:@]|$)/.test(key)) {
+      const pref = this.agyDefaultEffort?.();
+      if (pref) return applyGeminiDefaultEffort(raw, pref);
+    }
+    return raw;
   }
 
   currentModels() { return this.modelsFor(); }
 
   /** Throws a user-facing message when the selection cannot be honoured. */
-  validate(model, effort, provider = this.provider()) {
+  validate(model, effort, provider = this.provider(), serviceTier = null) {
     if (!this.modelsFor(provider).length) throw new Error('模型列表尚未加载，请稍后重试');
     const m = this.find(model, provider);
     if (!m) throw new Error('所选模型当前不可用，请重新选择');
     const effective = effort || m.inferredEffort || '';
     if (effective && !m.efforts.includes(effective)) throw new Error(`${m.displayName} 不支持这个推理强度`);
+    if (serviceTier && !resolveServiceTier(m, serviceTier)) throw new Error(`${m.displayName} 不支持这个速度档位`);
     return m;
   }
 

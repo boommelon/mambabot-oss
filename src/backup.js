@@ -8,6 +8,7 @@ import { join } from 'node:path';
 const INCLUDE_CANDIDATES = [
   'conversations',
   'memory',
+  'system-kernel.json',
   'planner',
   'project-configs',
   'projects.json',
@@ -15,6 +16,7 @@ const INCLUDE_CANDIDATES = [
   'task-runs.jsonl',
   'todos.json',
   'ui-config.json',
+  'handoff-doc.json',
   'prefs.json',
   'policy.json',
   'notify-config.json',

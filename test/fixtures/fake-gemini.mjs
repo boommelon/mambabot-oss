@@ -4,9 +4,17 @@ import { join } from 'node:path';
 import { fromAcp, isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
 
 const args = process.argv.slice(2);
+const steerMode = args.includes('--enable-steer') || process.env.FAKE_AGY_STEER === '1';
+const withTier = args.includes('--with-tier');
+const rejectConcurrent = args.includes('--reject-steer');
 if (args[0] === '--version') {
-  process.stdout.write('1.5.26-fake\n');
+  process.stdout.write(steerMode ? '1.5.31\n' : '1.5.26-fake\n');
   process.exit(0);
+}
+if (args[0] === 'login') {
+  // `agy login --no-browser` (fake-agy-login.mjs exits the process; the ACP part below never runs).
+  await import('./fake-agy-login.mjs');
+  await new Promise(() => {});
 }
 if (args[0] === 'usage') {
   const home = process.env.HOME || '';
@@ -64,6 +72,8 @@ let systemAppend = '';
 let permission = null;
 let mcpServers = {};
 let sessionCwd = '';
+let serviceTier = 'standard';
+let activePrompt = null; // { id, text, timer }
 
 const AVAILABLE_MODELS = [
   { modelId: 'gemini-test-high', name: 'Gemini Test (High)' },
@@ -103,7 +113,13 @@ const sessionPayload = () => ({
   sessionId,
   models: { currentModelId: 'gemini-test-high', availableModels: AVAILABLE_MODELS },
   modes: { currentModeId: mode, availableModes: [{ id: 'default' }, { id: 'accept-edits' }, { id: 'auto' }, { id: 'plan' }] },
-  configOptions: CONFIG_OPTIONS,
+  configOptions: withTier ? [
+    ...CONFIG_OPTIONS,
+    { id: 'service_tier', name: 'Speed', category: 'service_tier', type: 'select', currentValue: serviceTier, options: [
+      { value: 'standard', name: 'Standard' },
+      { value: 'fast', name: 'Fast', description: 'Priority inference' },
+    ] },
+  ] : CONFIG_OPTIONS,
   _meta: { antigravity: { tier: { name: 'Fake Starter Tier', id: 'free-tier' } } },
 });
 
@@ -145,7 +161,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         id: m.id,
         result: {
           protocolVersion: 1,
-          agentInfo: { name: 'Antigravity ACP Server', version: '1.5.26-fake' },
+          agentInfo: { name: 'Antigravity ACP Server', version: steerMode ? '1.5.31' : '1.5.26-fake' },
           agentCapabilities: {
             loadSession: true,
             sessionCapabilities: { resume: {}, fork: {} },
@@ -165,6 +181,16 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       sessionCwd = m.params?.cwd || sessionCwd;
       systemAppend = m.params?._meta?.antigravity?.systemPrompt?.append || '';
       emit({ id: m.id, result: sessionPayload() });
+      if (steerMode) {
+        setTimeout(() => update({
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [
+            { name: 'goal', description: '长跑自主目标模式', input: { hint: '<目标>' } },
+            { name: 'plan', description: '分步方案规划' },
+            { name: 'boost', description: '深度推理与多视角复核' },
+          ],
+        }), 15);
+      }
       break;
     }
     case 'session/resume': {
@@ -203,12 +229,51 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       mode = m.params.modeId;
       emit({ id: m.id, result: {} });
       break;
+    case 'session/set_config_option':
+      if (m.params.configId === 'service_tier') serviceTier = m.params.value;
+      emit({ id: m.id, result: {} });
+      break;
     case 'session/prompt': {
       const text = m.params.prompt.at(-1)?.text || '';
+      if (activePrompt && steerMode) {
+        if (rejectConcurrent) {
+          emit({ id: m.id, error: { code: -32600, message: 'Prompt already in progress' } });
+          break;
+        }
+        const prev = activePrompt;
+        clearTimeout(prev.timer);
+        // Real agy >= 1.5.30 immediately ends p1 (superseded, no usage) and continues under p2.
+        emit({ id: prev.id, result: { stopReason: 'end_turn' } });
+        const nextText = `${prev.text}+${text}`;
+        activePrompt = {
+          id: m.id,
+          text: nextText,
+          timer: setTimeout(() => {
+            activePrompt = null;
+            update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-steer', kind: 'execute', status: 'completed' });
+            update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `AGY_STEERED:${nextText}` } });
+            emit({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 25 } } });
+          }, 90),
+        };
+        break;
+      }
       const sessions = loadSessions();
       const priorTurns = sessions[sessionId] || 0;
       if (blocked()) {
         answer(m.id, '⚠ Verification Required');
+      } else if (text === 'tier?') {
+        answer(m.id, `ACP_TIER:${serviceTier}`);
+      } else if (text === 'steer-slow') {
+        update({ sessionUpdate: 'tool_call', toolCallId: 'tc-steer', kind: 'execute', title: 'Run slow check', rawInput: { command: 'sleep 1' }, status: 'in_progress' });
+        activePrompt = {
+          id: m.id,
+          text,
+          timer: setTimeout(() => {
+            activePrompt = null;
+            update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-steer', kind: 'execute', status: 'completed' });
+            answer(m.id, 'STEER_SLOW_DONE');
+          }, 1200),
+        };
       } else if (text.startsWith('Reply with exactly MAMBABOT_READY')) {
         answer(m.id, model.startsWith('gemini-') ? 'MAMBABOT_READY' : `CHECK_ON:${model}`);
       } else if (isMcpPrompt(text)) {

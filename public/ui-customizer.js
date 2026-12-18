@@ -13,7 +13,7 @@ import {
   onLifecycleChange, onUiConfigChange, resetGuidance, resetUiConfig, saveUiPatch,
 } from './ui-prefs.js';
 import {
-  ackBehavior, clearBehaviorData, getBehaviorInsights, loadBehaviorInsights, onBehaviorInsightsChange, trackEvent,
+  ackBehavior, applyBehaviorSuggestion, clearBehaviorData, getBehaviorInsights, loadBehaviorInsights, onBehaviorInsightsChange, trackEvent,
 } from './behavior.js';
 
 const THEMES = [['system', '自动'], ['light', '浅色'], ['dark', '深色']];
@@ -25,6 +25,7 @@ const CENTER_LAYOUTS = [['auto', '按设备自动'], ['wide', '桌面双栏'], [
 const GUIDANCE_OPTIONS = [['auto', '随使用自动退隐'], ['always', '始终显示引导'], ['quiet', '始终极简静默']];
 const GUIDANCE_SHORT = { auto: '自动退隐', always: '始终显示', quiet: '极简静默' };
 const PROACTIVE_CADENCE = [['1', '每天'], ['3', '每 3 天'], ['7', '每周'], ['0', '仅手动']];
+const PROJ_CHAT_LIMITS = [['3', '3 个'], ['5', '5 个'], ['10', '10 个'], ['0', '全部']];
 const STAGE_LABELS = { onboarding: '初次上手期', familiar: '熟悉期', veteran: '熟练老用户' };
 
 function closeSettingsDialog() {
@@ -241,6 +242,21 @@ export function guidanceDetailsSubpage(section, h) {
       detailList.append(toggleRow(title, desc, checked, (on, inp) => commitUi(makePatch(on), h, () => { inp.checked = !on; })));
     }
     detSec.append(detailList);
+    if (cfg.sidebar.showProjects !== false) {
+      const limField = el('div', 'ui-field');
+      const curLim = String(cfg.sidebar.projectChatLimit ?? 5);
+      limField.append(
+        el('span', 'ui-field-label', '每个项目默认显示的最近对话数'),
+        segControl(
+          PROJ_CHAT_LIMITS,
+          PROJ_CHAT_LIMITS.some(([v]) => v === curLim) ? curLim : '5',
+          '每个项目默认显示的最近对话数',
+          (v) => commitUi({ sidebar: { projectChatLimit: Number(v) } }, h),
+        ),
+        el('span', 'sheet-muted', '进行中、待审批和当前正在看的对话始终显示，不会被折叠。'),
+      );
+      detSec.append(limField);
+    }
     return [guideSec, detSec];
   });
 }
@@ -251,13 +267,21 @@ export function memorySettingsSection(section, h) {
   return makeLiveSlot(() => {
     const memCfg = getUiConfig().memory || {};
     const memOn = memCfg.enabled !== false;
+    const headActs = el('span', 'mem-act-row');
+    const kernBtn = el('button', 'link-btn', '思维内核 →');
+    kernBtn.type = 'button';
+    kernBtn.addEventListener('click', () => {
+      closeSettingsDialog();
+      h.openMemory?.('kernel');
+    });
     const openBtn = el('button', 'link-btn', '打开记忆中心 →');
     openBtn.type = 'button';
     openBtn.addEventListener('click', () => {
       closeSettingsDialog();
       h.openMemory?.();
     });
-    const sec = section('共享协作记忆与对话蒸馏', openBtn);
+    headActs.append(kernBtn, openBtn);
+    const sec = section('共享 Wiki 记忆与对话蒸馏', headActs);
     const list = el('div', 'ui-toggle-list');
     list.append(toggleRow(
       '启用共享协作记忆中心',
@@ -269,6 +293,7 @@ export function memorySettingsSection(section, h) {
       list.append(
         toggleRow('跨 Claude / Codex / Antigravity 自动共享', '不同 AI 服务共用同一份受治理记忆库。', memCfg.shareAcrossAgents !== false, (on, inp) => commitUi({ memory: { shareAcrossAgents: on } }, h, () => { inp.checked = !on; })),
         toggleRow('对话自动注入核心记忆索引', '回复启动时注入低 Token 核心索引，AI 按需读取细节。', memCfg.autoInject !== false, (on, inp) => commitUi({ memory: { autoInject: on } }, h, () => { inp.checked = !on; })),
+        toggleRow('Wiki 双链 1-hop 图谱召回', '检索时自动沿 [[slug]] 双向链接拉取关联知识卡片。', memCfg.wikiGraph !== false, (on, inp) => commitUi({ memory: { wikiGraph: on } }, h, () => { inp.checked = !on; })),
         toggleRow('定时自动蒸馏对话与用户问题', '定期提炼高频偏好，不改动原对话并自动脱敏密钥。', memCfg.autoDistill !== false, (on, inp) => commitUi({ memory: { autoDistill: on } }, h, () => { inp.checked = !on; })),
         toggleRow('允许外部电脑 / CLI 令牌同步', '通过可吊销令牌开放标准 HTTP MCP 双向同步。', memCfg.remoteSync !== false, (on, inp) => commitUi({ memory: { remoteSync: on } }, h, () => { inp.checked = !on; })),
       );
@@ -279,7 +304,10 @@ export function memorySettingsSection(section, h) {
       const curD = String(memCfg.distillDays ?? 3);
       distRow.append(
         el('span', 'sheet-muted', '自动蒸馏周期：'),
-        segControl(PROACTIVE_CADENCE, PROACTIVE_CADENCE.some(([v]) => v === curD) ? curD : '3', '对话自动蒸馏周期', (v) => commitUi({ memory: { distillDays: Number(v) } }, h)),
+        segControl(PROACTIVE_CADENCE, PROACTIVE_CADENCE.some(([v]) => v === curD) ? curD : '3', '对话自动蒸馏周期', (v) => {
+          const days = Number(v);
+          return commitUi({ memory: { distillDays: days, autoDistill: days > 0 } }, h);
+        }),
       );
       sec.append(distRow);
     }
@@ -331,28 +359,33 @@ export function behaviorSettingsSection(section, h) {
         insBox.append(el('p', 'sheet-muted', '正在读取本机使用习惯洞察…'));
       } else {
         const s = ins.summary || {};
-        insBox.append(el('p', 'bh-stats', `近 ${s.windowDays || 14} 天：${s.totalEvents || 0} 次交互 · 活跃 ${s.activeDays || 0} 天 · ${ins.suggestions?.length || 0} 条建议`));
+        const driftNote = s.drift?.emerging?.length ? ` · 近 ${s.drift.shortWindowDays} 天有 ${s.drift.emerging.length} 项上升趋势` : '';
+        insBox.append(el('p', 'bh-stats', `近 ${s.windowDays || 14} 天：${s.totalEvents || 0} 次交互 · 活跃 ${s.activeDays || 0} 天 · ${ins.suggestions?.length || 0} 条建议${driftNote}`));
+        const surfTag = { touch: '手机端', desktop: '桌面端', both: '双端' };
+        const sigTag = { drift: '趋势变化', habit: '高频习惯', friction: '误触排查', discovery: '功能推荐', cleanup: '精简建议' };
         for (const sg of ins.suggestions || []) {
           const item = el('div', 'bh-item');
           const txt = el('div', 'bh-item-text');
-          txt.append(el('strong', '', sg.title), el('span', '', sg.reason));
+          const head = el('div', 'bh-item-head');
+          head.append(el('strong', '', sg.title));
+          if (sg.surface && surfTag[sg.surface]) head.append(el('span', 'bh-tag', surfTag[sg.surface]));
+          if (sg.signalType && sigTag[sg.signalType]) head.append(el('span', `bh-tag${sg.signalType === 'drift' ? ' is-drift' : ''}`, sigTag[sg.signalType]));
+          txt.append(head, el('span', '', sg.reason));
           const btns = el('div', 'bh-item-btns');
-          if (sg.suggestedPatch) {
+          if (sg.suggestedLayoutOps?.ops?.length || sg.suggestedPatch) {
             const ok = el('button', 'btn btn-primary btn-sm', '应用');
             ok.type = 'button';
             ok.addEventListener('click', async () => {
               ok.disabled = true;
               try {
-                await saveUiPatch(sg.suggestedPatch, { silent: true });
-                await ackBehavior({ id: sg.id, action: 'applied' });
-                h.toast?.(`已应用：${sg.title}`);
+                await applyBehaviorSuggestion(sg);
               } catch (err) { ok.disabled = false; if (err.status !== 401) h.toast?.(err.message); }
             });
             btns.append(ok);
           }
           const ign = el('button', 'link-btn', '忽略');
           ign.type = 'button';
-          ign.addEventListener('click', () => ackBehavior({ id: sg.id, action: 'dismissed' }).catch(() => {}));
+          ign.addEventListener('click', () => ackBehavior({ id: sg.id, action: 'dismissed', baselineMetric: sg.metric ?? null }).catch(() => {}));
           btns.append(ign);
           item.append(txt, btns);
           insBox.append(item);

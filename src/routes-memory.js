@@ -1,124 +1,57 @@
-// HTTP routes for the embedded Collaborative Memory Hub & Conversation Distillation.
+// HTTP routes for the embedded Collaborative Wiki Memory Hub, L0 System Kernel & Distillation.
 // Split cleanly into two auth surfaces:
 // 1. External plug-and-play endpoints (/api/memory/mcp, /api/memory/sync, /api/memory/bridge.mjs)
-//    authenticated by scoped, revocable Bearer tokens (no web cookie needed) so any computer,
-//    CLI (Claude Code, Codex, Antigravity, Cursor, Windsurf) or peer node can plug in safely.
-// 2. Owner web endpoints (/api/memory, /api/memory/cards, /api/memory/distill, /api/memory/tokens)
-//    authenticated by the standard MambaBot session cookie.
+//    authenticated by scoped, revocable Bearer tokens (strictly excludes System Kernel & lint).
+// 2. Owner web endpoints (/api/memory, /api/memory/cards, /api/memory/kernel*, /api/memory/lint,
+//    /api/memory/distill, /api/memory/tokens) authenticated by the MambaBot session cookie.
 import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { HttpError, readBody, sendJson } from './http.js';
 import { APP_VERSION } from './version.js';
-import { MEMORY_TOOLS, MemoryError, MemoryHub, memoryToolCall, normalizeSlug } from './memory-hub.js';
+import {
+  MEMORY_LINT_TOOL, MEMORY_TOOLS, MEMORY_TOOL_NAMES,
+  MemoryError, MemoryHub, memoryToolCall, normalizeSlug,
+} from './memory-hub.js';
 import { DISTILL_TOOL, MemoryDistiller } from './memory-distill.js';
+import { buildBridgeScript } from './memory-bridge.js';
+import {
+  KERNEL_CATEGORIES, KERNEL_CATEGORY_LABELS, KERNEL_TEMPLATES,
+  KernelError, SYSTEM_KERNEL_TOOLS, SYSTEM_KERNEL_TOOL_NAMES,
+  SystemKernelStore, systemKernelToolCall,
+} from './system-kernel.js';
 
 export const MEMORY_API_PATH = /^\/api\/memory(\/|$)/;
 export const MEMORY_EXTERNAL_PATH = /^\/api\/memory\/(mcp|sync|bridge\.mjs)$/;
 
 const MCP_PROTOCOL = '2025-03-26';
 
-const asHttp = (err) => (err instanceof MemoryError ? new HttpError(err.status, err.message, err.extra) : err);
+const asHttp = (err) => (
+  (err instanceof MemoryError || err instanceof KernelError || err?.status)
+    ? new HttpError(err.status, err.message, err.extra)
+    : err
+);
 
-/** Builds the standalone zero-dependency Node.js decentralized sync & CLI managed-block bridge script. */
-function buildBridgeScript(origin) {
-  return `#!/usr/bin/env node
-// MambaBot Plug-and-Play Decentralized Memory Bridge (zero dependencies, Node 18+).
-// Syncs shared memory cards from/to your MambaBot host and optionally injects a safe
-// content-hashed managed block into ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md.
-// Usage:
-//   MAMBAMEM_URL="${origin}" MAMBAMEM_TOKEN="mbm_..." node memory-bridge.mjs pull
-//   MAMBAMEM_URL="${origin}" MAMBAMEM_TOKEN="mbm_..." node memory-bridge.mjs push
-//   MAMBAMEM_URL="${origin}" MAMBAMEM_TOKEN="mbm_..." node memory-bridge.mjs apply-cli
-import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { homedir, hostname } from 'node:os';
-import { join } from 'node:path';
-
-const URL = (process.env.MAMBAMEM_URL || '${origin}').replace(/\\/+$/, '');
-const TOKEN = process.env.MAMBAMEM_TOKEN || '';
-const DIR = join(homedir(), '.mambabot-memory');
-const CLI_TARGETS = [
-  join(homedir(), '.claude', 'CLAUDE.md'),
-  join(homedir(), '.codex', 'AGENTS.md'),
-  join(homedir(), '.gemini', 'GEMINI.md'),
-];
-const MARK_START = '<!-- mambabot-shared-memory:';
-const MARK_END = '<!-- mambabot-shared-memory:end -->';
-const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
-
-if (!TOKEN) { console.error('Missing MAMBAMEM_TOKEN'); process.exit(1); }
-const headers = { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' };
-
-async function pull() {
-  const res = await fetch(URL + '/api/memory/sync', { headers });
-  if (!res.ok) throw new Error('Sync failed: ' + res.status + ' ' + await res.text());
-  const data = await res.json();
-  await mkdir(join(DIR, 'cards'), { recursive: true, mode: 0o700 });
-  await writeFile(join(DIR, 'index.json'), JSON.stringify(data, null, 2), { mode: 0o600 });
-  for (const c of data.cards || []) {
-    await writeFile(join(DIR, 'cards', c.id + '.md'), '# ' + c.title + '\\n\\n' + c.body.trim() + '\\n', { mode: 0o600 });
-  }
-  console.log('Pulled', (data.cards || []).length, 'shared cards from', data.nodeId, 'to', DIR);
-  return data;
-}
-
-async function applyCli() {
-  const res = await fetch(URL + '/api/memory/sync?format=markdown', { headers });
-  if (!res.ok) throw new Error('Bundle fetch failed: ' + res.status);
-  const body = (await res.text()).replace(/\\r\\n/g, '\\n').trim() + '\\n';
-  const block = MARK_START + sha(body) + ' -->\\n' + body + MARK_END;
-  for (const file of CLI_TARGETS) {
-    const dir = file.slice(0, file.lastIndexOf('/'));
-    await mkdir(dir, { recursive: true }).catch(() => {});
-    const old = await readFile(file, 'utf8').catch(() => '');
-    const re = new RegExp(MARK_START + '[0-9a-f]{64} -->\\\\r?\\\\n[\\\\s\\\\S]*?' + MARK_END);
-    const next = re.test(old) ? old.replace(re, block) : (old ? old.trimEnd() + '\\n\\n' : '') + block + '\\n';
-    await writeFile(file, next, 'utf8');
-    console.log('Updated managed memory block in', file);
-  }
-}
-
-async function push() {
-  const idx = JSON.parse(await readFile(join(DIR, 'index.json'), 'utf8').catch(() => '{"cards":[]}'));
-  const prevById = new Map((idx.cards || []).map((c) => [c.id, c]));
-  const files = await readdir(join(DIR, 'cards')).catch(() => []);
-  const cards = [];
-  for (const name of files) {
-    if (!name.endsWith('.md')) continue;
-    const id = name.slice(0, -3);
-    const raw = (await readFile(join(DIR, 'cards', name), 'utf8')).replace(/\\r\\n/g, '\\n').trim();
-    const m = raw.match(/^#\\s+(.+)\\n+([\\s\\S]*)$/);
-    const title = m ? m[1].trim() : (prevById.get(id)?.title || id);
-    const body = m ? m[2].trim() : raw;
-    if (!body) continue;
-    cards.push({ id, title, body, baseRev: prevById.get(id)?.rev || undefined, kind: prevById.get(id)?.kind || 'shared' });
-  }
-  const res = await fetch(URL + '/api/memory/sync', {
-    method: 'POST', headers, body: JSON.stringify({ cards, device: hostname(), vendor: 'cli' }),
-  });
-  if (!res.ok) throw new Error('Push failed: ' + res.status + ' ' + await res.text());
-  const out = await res.json();
-  console.log('Pushed:', out.applied?.length || 0, 'applied,', out.unchanged?.length || 0, 'unchanged,', out.conflicts?.length || 0, 'conflicts');
-  return out;
-}
-
-const cmd = process.argv[2] || 'pull';
-if (cmd === 'pull') await pull();
-else if (cmd === 'push') await push();
-else if (cmd === 'apply-cli') { await pull(); await applyCli(); }
-else console.log('Usage: node memory-bridge.mjs [pull|push|apply-cli] (host=' + hostname() + ')');
-`;
-}
-
-export async function createMemoryRoutes({ cfg, log, store, projects, ui, events }) {
+export async function createMemoryRoutes({ cfg, log, store, projects, ui, events, audit = null }) {
   const hub = new MemoryHub(cfg.dataDir);
   await hub.load();
+  const kernel = new SystemKernelStore(cfg.dataDir);
+  await kernel.load();
+
   const isMemoryEnabled = () => ui.get()?.memory?.enabled !== false;
   const isRemoteEnabled = () => isMemoryEnabled() && ui.get()?.memory?.remoteSync !== false;
+  const isWikiGraphEnabled = () => ui.get()?.memory?.wikiGraph !== false;
 
   const broadcastMemory = () => {
-    events?.emit?.('memory', { stats: hub.stats(), distill: distiller.status() });
+    events?.emit?.('memory', {
+      stats: hub.stats(),
+      distill: distiller.status(),
+      kernel: {
+        enabled: kernel.state.enabled,
+        activeCount: kernel.state.blocks.filter((b) => b.enabled).length,
+        totalCount: kernel.state.blocks.length,
+      },
+    });
   };
 
   const distiller = new MemoryDistiller({
@@ -133,6 +66,11 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
     const host = req.headers.host || 'localhost';
     const proto = req.headers['x-forwarded-proto'] || (/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host) ? 'http' : 'https');
     return `${String(proto).split(',')[0].trim()}://${host}`;
+  }
+
+  function enrichCardsWithGraph(cards, { includeArchived = false } = {}) {
+    const graph = hub.graph({ external: false, includeArchived });
+    return cards.map((c) => ({ ...c, ...graph.linksOf(c.id) }));
   }
 
   /** External Streamable HTTP MCP + Decentralized Sync endpoints (Bearer token auth). */
@@ -198,13 +136,18 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
           },
         });
       }
+      // External Bearer MCP strictly exposes ONLY shared MEMORY_TOOLS (never system_kernel_* or memory_lint).
       if (msg.method === 'tools/list') return reply({ result: { tools: MEMORY_TOOLS } });
       if (msg.method === 'tools/call') {
         const name = msg.params?.name;
         const args = msg.params?.arguments || {};
+        if (!MEMORY_TOOL_NAMES.has(name)) {
+          return reply({ result: { isError: true, content: [{ type: 'text', text: `外部接入不允许调用工具：${name}` }] } });
+        }
         try {
           const data = await memoryToolCall(hub, name, args, {
             external: true,
+            wikiGraph: isWikiGraphEnabled(),
             readOnly: !tokenRec.scopes.includes('write'),
             source: 'agent',
             actor: tokenRec.name,
@@ -248,17 +191,47 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
     return imported;
   }
 
+  const handoffBriefMeta = (projectId = null) => {
+    const m = ui.get()?.memory || {};
+    if (m.enabled === false || m.autoInject === false || m.shareAcrossAgents === false) {
+      return { text: '', injectedCards: [], omittedPinned: [], truncatedCards: [], charCount: 0, maxChars: 1700, estTokens: 0 };
+    }
+    return hub.buildHandoffBriefMeta({ projectId });
+  };
+
+  const kernelPromptMeta = (_projectId = null) => kernel.buildPromptMeta();
+
   /** Owner web API routes (cookie-authenticated). */
   async function ownerApi(req, res, url, method) {
     const path = url.pathname;
     try {
       if (path === '/api/memory' && method === 'GET') {
         const includeArchived = url.searchParams.get('archived') === '1';
+        const q = (url.searchParams.get('q') || '').trim();
         const origin = originOf(req);
+        let cards;
+        if (q) {
+          const hits = await hub.searchAsync(q, { limit: 25, external: false, wikiGraph: isWikiGraphEnabled() });
+          cards = hits.map((h) => ({
+            ...h.card,
+            score: h.score,
+            matchType: h.matchType,
+            via: h.via,
+            excerpt: h.excerpt,
+            outlinks: h.outlinks,
+            backlinks: h.backlinks,
+          }));
+        } else {
+          cards = enrichCardsWithGraph(hub.list({ includeArchived }), { includeArchived });
+        }
         return sendJson(res, 200, {
           config: ui.get().memory,
           stats: hub.stats(),
-          cards: hub.list({ includeArchived }),
+          cards,
+          kernel: kernel.get(),
+          kernelPreview: kernelPromptMeta(),
+          kernelMeta: { categories: KERNEL_CATEGORIES, categoryLabels: KERNEL_CATEGORY_LABELS, templates: KERNEL_TEMPLATES },
+          lintSummary: hub.lint({ external: false }).summary,
           distill: distiller.status(),
           tokens: hub.publicTokens(),
           oplog: hub.oplog.slice(-25).reverse(),
@@ -271,12 +244,69 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
       }
       if (path === '/api/memory/injection-preview' && method === 'GET') {
         const projectId = url.searchParams.get('projectId') || null;
-        return sendJson(res, 200, { injection: hub.buildHandoffBriefMeta({ projectId }) });
+        return sendJson(res, 200, {
+          injection: handoffBriefMeta(projectId),
+          kernel: kernelPromptMeta(projectId),
+        });
       }
+      if (path === '/api/memory/lint' && method === 'GET') {
+        return sendJson(res, 200, { lint: hub.lint({ external: false }) });
+      }
+      /* ---------------- L0 System Kernel owner-only routes ---------------- */
+      if (path === '/api/memory/kernel') {
+        if (method === 'GET') {
+          return sendJson(res, 200, {
+            kernel: kernel.get(),
+            preview: kernelPromptMeta(),
+            categories: KERNEL_CATEGORIES,
+            categoryLabels: KERNEL_CATEGORY_LABELS,
+            templates: KERNEL_TEMPLATES,
+          });
+        }
+        if (method === 'PUT' || method === 'PATCH') {
+          const body = await readBody(req);
+          const next = await kernel.updateConfig(body);
+          audit?.record?.({ action: 'system_kernel.config', actor: 'owner', detail: { enabled: next.enabled, maxChars: next.maxChars } }).catch?.(() => {});
+          broadcastMemory();
+          return sendJson(res, 200, { kernel: next, preview: kernelPromptMeta() });
+        }
+      }
+      if (path === '/api/memory/kernel/apply-templates' && method === 'POST') {
+        const body = await readBody(req);
+        const out = await kernel.applyTemplates({ replace: Boolean(body.replace), ids: body.ids });
+        audit?.record?.({ action: 'system_kernel.templates', actor: 'owner', detail: { added: out.added, replace: Boolean(body.replace) } }).catch?.(() => {});
+        broadcastMemory();
+        return sendJson(res, 200, { ...out, preview: kernelPromptMeta() });
+      }
+      if (path === '/api/memory/kernel/blocks' && method === 'POST') {
+        const out = await kernel.upsertBlock(await readBody(req));
+        audit?.record?.({ action: 'system_kernel.upsert', actor: 'owner', detail: { id: out.block.id, enabled: out.block.enabled } }).catch?.(() => {});
+        broadcastMemory();
+        return sendJson(res, 200, { ...out, preview: kernelPromptMeta() });
+      }
+      const km = path.match(/^\/api\/memory\/kernel\/blocks\/([a-z0-9][a-z0-9._-]{0,63})$/);
+      if (km) {
+        if (method === 'PATCH') {
+          const body = await readBody(req);
+          const out = Object.keys(body).length === 1 && body.enabled !== undefined
+            ? await kernel.toggleBlock(km[1], body.enabled)
+            : await kernel.upsertBlock({ ...body, id: km[1] });
+          audit?.record?.({ action: 'system_kernel.patch', actor: 'owner', detail: { id: km[1], enabled: out.block.enabled } }).catch?.(() => {});
+          broadcastMemory();
+          return sendJson(res, 200, { ...out, preview: kernelPromptMeta() });
+        }
+        if (method === 'DELETE') {
+          const out = await kernel.deleteBlock(km[1]);
+          audit?.record?.({ action: 'system_kernel.delete', actor: 'owner', detail: { id: km[1] } }).catch?.(() => {});
+          broadcastMemory();
+          return sendJson(res, 200, { ...out, preview: kernelPromptMeta() });
+        }
+      }
+      /* ---------------- L2 Memory Card routes ---------------- */
       if (path === '/api/memory/cards' && method === 'POST') {
         const resCard = await hub.upsert(await readBody(req), { source: 'owner', actor: 'owner', provider: 'web', device: hub.nodeId });
         broadcastMemory();
-        return sendJson(res, 200, { ...resCard, stats: hub.stats() });
+        return sendJson(res, 200, { ...resCard, links: hub.cardLinks(resCard.card.id), stats: hub.stats() });
       }
       const rb = path.match(/^\/api\/memory\/cards\/([a-z0-9][a-z0-9._-]{0,63})\/rollback$/);
       if (rb && method === 'POST') {
@@ -301,7 +331,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
           const body = await readBody(req);
           const resCard = await hub.upsert({ ...body, id: cm[1] }, { source: 'owner', actor: 'owner', provider: 'web', device: hub.nodeId });
           broadcastMemory();
-          return sendJson(res, 200, { ...resCard, stats: hub.stats() });
+          return sendJson(res, 200, { ...resCard, links: hub.cardLinks(resCard.card.id), stats: hub.stats() });
         }
         if (method === 'DELETE') {
           const hard = url.searchParams.get('hard') === '1';
@@ -314,7 +344,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
         const body = await readBody(req);
         const out = await distiller.run({ force: body.force !== false, trigger: 'manual' });
         broadcastMemory();
-        return sendJson(res, 200, { ...out, stats: hub.stats(), cards: hub.list() });
+        return sendJson(res, 200, { ...out, stats: hub.stats(), cards: enrichCardsWithGraph(hub.list()) });
       }
       if (path === '/api/memory/tokens' && method === 'POST') {
         const minted = await hub.createToken(await readBody(req));
@@ -330,7 +360,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
       if (path === '/api/memory/import-local' && method === 'POST') {
         const imported = await importLocalHub();
         if (imported.length) broadcastMemory();
-        return sendJson(res, 200, { imported, stats: hub.stats(), cards: hub.list() });
+        return sendJson(res, 200, { imported, stats: hub.stats(), cards: enrichCardsWithGraph(hub.list()) });
       }
     } catch (err) {
       throw asHttp(err);
@@ -338,21 +368,29 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
     throw new HttpError(404, '接口不存在');
   }
 
-  const handoffBriefMeta = (projectId = null) => {
-    const m = ui.get()?.memory || {};
-    if (m.enabled === false || m.autoInject === false || m.shareAcrossAgents === false) {
-      return { text: '', injectedCards: [], omittedPinned: [], truncatedCards: [], charCount: 0, maxChars: 1700, estTokens: 0 };
-    }
-    return hub.buildHandoffBriefMeta({ projectId });
-  };
-
   const handoffBrief = (_provider = null, projectId = null) => handoffBriefMeta(projectId).text;
+  const kernelPrompt = (_provider = null, projectId = null) => kernelPromptMeta(projectId).text;
+
+  const ALL_INTERNAL_MCP_TOOLS = [...MEMORY_TOOLS, MEMORY_LINT_TOOL, DISTILL_TOOL, ...SYSTEM_KERNEL_TOOLS];
+  const ALL_INTERNAL_MCP_NAMES = new Set(ALL_INTERNAL_MCP_TOOLS.map((t) => t.name));
+
+  const mcpTools = () => ALL_INTERNAL_MCP_TOOLS;
+  const mcpToolNames = () => ALL_INTERNAL_MCP_NAMES;
 
   const mcpCall = async (name, args = {}, runtimeIdStr = '') => {
+    if (SYSTEM_KERNEL_TOOL_NAMES.has(name)) {
+      const out = await systemKernelToolCall(kernel, name, args);
+      if (name !== 'system_kernel_get') {
+        audit?.record?.({ action: `mcp.${name}`, actor: runtimeIdStr || 'assistant', detail: args }).catch?.(() => {});
+        broadcastMemory();
+      }
+      return out;
+    }
     if (!isMemoryEnabled()) throw new MemoryError(403, '所有者已在设置中关闭共享记忆功能');
     if (name === DISTILL_TOOL.name) return distiller.status();
     const out = await memoryToolCall(hub, name, args, {
       external: false,
+      wikiGraph: isWikiGraphEnabled(),
       source: 'agent',
       actor: runtimeIdStr || 'assistant',
       provider: String(runtimeIdStr || 'claude').split(/[:@]/)[0] || 'claude',
@@ -367,13 +405,17 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
     return {
       enabled: m.enabled !== false,
       autoDistill: m.enabled !== false && m.autoDistill !== false,
+      wikiGraph: m.wikiGraph !== false,
+      kernelEnabled: kernel.state.enabled,
+      kernelActive: kernel.state.blocks.filter((b) => b.enabled).length,
       ...hub.stats(),
       lastDistilledAt: distiller.status().lastRunIso,
     };
   };
 
   return {
-    externalApi, ownerApi, broadcastMemory, hub, distiller,
-    handoffBrief, handoffBriefMeta, mcpCall, summary, stop: () => distiller.stop(),
+    externalApi, ownerApi, broadcastMemory, hub, kernel, distiller,
+    handoffBrief, handoffBriefMeta, kernelPrompt, kernelPromptMeta,
+    mcpTools, mcpToolNames, mcpCall, summary, stop: () => distiller.stop(),
   };
 }

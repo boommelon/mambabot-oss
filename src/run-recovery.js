@@ -4,6 +4,8 @@
 // that byte, and the reply goes on as if nothing had happened. Codex and Antigravity keep their
 // part of it themselves (`snapshot` and `rejoin` in codex.js and gemini-runner.js).
 
+import { attachRunWatchdog } from './run-watchdog.js';
+
 const CHECKPOINT_BYTES = 2 * 1024 * 1024; // output without visible changes that is worth a save
 const LIVE = new Set(['running', 'stopping']);
 // Event numbers jump at a restart, so a page that was following asks for the reply afresh.
@@ -32,6 +34,7 @@ export class Checkpoint {
     return {
       runId: run.id, messageId: run.msg.id, machine: run.remote?.host || null, version: run.child.link.version,
       offset: run.offset, seq: run.seq, cwd: run.cwd, translator: run.translator.snapshot(),
+      ...(run.watchdog?.snapshot() ? { watchdog: run.watchdog.snapshot() } : {}),
       ...(run.backend ? { backend: run.backend.key, state: run.backend.snapshot(run) } : claudeState(run)),
     };
   }
@@ -55,6 +58,7 @@ export function followOutput(manager, run) {
   return (bytes) => {
     if (run.detached) return false;
     run.offset += bytes;
+    run.watchdog?.touch();
     if (run.conv.live?.due) manager.store.scheduleSave(run.conv);
     return true;
   };
@@ -95,7 +99,10 @@ export async function recoverRuns(manager, { remoteOf, serviceOf = () => null, r
     if (msg.status === 'stopping') {
       run.stopRequested = true;
       manager.terminate(run);
-    } else if (!backend) manager.settleIfIdle(run);
+    } else {
+      if (live.watchdog) attachRunWatchdog(manager, run, { snapshot: live.watchdog });
+      if (!backend) manager.settleIfIdle(run);
+    }
     run.child.once('link', ({ state }) => { if (state === 'up') manager.stats?.note('resumed'); });
     manager.log.info(`重新接上回复 conv=${conv.id} run=${run.id}${live.machine ? ` host=${live.machine}` : ''}`);
   }

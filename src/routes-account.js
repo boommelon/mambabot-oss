@@ -6,6 +6,7 @@ import { acpAdapter } from './acp-adapters.js';
 import { acpDiagnosticsFor } from './acp-diagnostics.js';
 import { PRESET_META } from './ui-config.js';
 import { COOKIE, HttpError, clientKey, readBody, sendJson } from './http.js';
+import { resolveServiceTier } from './vendor-caps.js';
 
 export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version|clis|failover)(\/|$)/;
 
@@ -64,13 +65,19 @@ export function createAccountRoutes({
       if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
       if (rt.machine) {
         const key = catalogKey(rt);
-        if (body.model !== undefined) {
-          const rawModel = String(body.model || '');
-          const rawEffort = body.effort ? String(body.effort) : null;
+        if (body.model !== undefined || body.serviceTier !== undefined) {
+          const prev = prefs.providerModels?.[key] || {};
+          const rawModel = body.model !== undefined ? String(body.model || '') : (prev.model || catalog.modelsFor(key)[0]?.value || 'default');
+          const rawEffort = body.effort !== undefined ? (body.effort ? String(body.effort) : null) : (prev.effort || null);
+          const rawTier = body.serviceTier !== undefined ? (body.serviceTier ? String(body.serviceTier) : null) : null;
           let m;
-          try { m = catalog.validate(rawModel, rawEffort, key); } catch (err) { throw new HttpError(400, err.message); }
-          next.providerModels = { ...(prefs.providerModels || {}), [key]: { model: m.value, effort: rawEffort || m.inferredEffort || null } };
+          try { m = catalog.validate(rawModel, rawEffort, key, rawTier); } catch (err) { throw new HttpError(400, err.message); }
+          const serviceTier = body.serviceTier !== undefined
+            ? (rawTier ? resolveServiceTier(m, rawTier)?.id || null : null)
+            : (prev.serviceTier ? resolveServiceTier(m, prev.serviceTier)?.id || null : null);
+          next.providerModels = { ...(prefs.providerModels || {}), [key]: { model: m.value, effort: rawEffort || m.inferredEffort || null, ...(serviceTier ? { serviceTier } : {}) } };
           delete body.model;
+          delete body.serviceTier;
         }
         if (prefs.remoteRuntime !== key) log.info(`新对话默认改为在「${remoteSvcs.nameOf(rt.machine)}」上运行 ${TOOL_NAME[rt.provider]}`);
         next.remoteRuntime = key;
@@ -78,13 +85,13 @@ export function createAccountRoutes({
         next.remoteRuntime = null;
         body.provider = rt.provider;
         if (rt.provider === 'claude' && rt.account) body.claudeAccount = rt.account;
-        if (rt.provider === 'gemini' && rt.account) body.geminiAccount = rt.account;
+        if (rt.provider === 'gemini') body.geminiAccount = rt.account ?? '';
       }
     }
     if (body.geminiAccount !== undefined) {
       const target = geminiAccountById(body.geminiAccount);
       if (!target) throw new HttpError(400, '没有这个 Google 账号');
-      if (next.geminiAccount !== target.id) log.info(`新对话默认 Google 账号改为「${target.name}」`);
+      if ((next.geminiAccount ?? null) !== target.id) log.info(`新对话默认 Google 账号改为「${target.name}」`);
       next.geminiAccount = target.id;
     }
     if (body.provider !== undefined && body.provider !== provider()) {
@@ -96,23 +103,31 @@ export function createAccountRoutes({
         if (!targetService.models.length) await targetService.refresh();
       }
       const old = provider();
-      next.providerModels = { ...(prefs.providerModels || {}), [old]: { model: prefs.model, effort: prefs.effort } };
+      next.providerModels = { ...(prefs.providerModels || {}), [old]: { model: prefs.model, effort: prefs.effort, ...(prefs.serviceTier ? { serviceTier: prefs.serviceTier } : {}) } };
       next.provider = body.provider;
       const saved = next.providerModels[body.provider];
       const choice = saved?.model ? catalog.find(saved.model, body.provider) : null;
       next.model = choice?.value || targetService?.defaultModel || 'default';
+      const activeInfo = choice || catalog.find(next.model, body.provider);
       const savedEff = saved?.effort || choice?.inferredEffort || null;
-      next.effort = choice?.efforts.includes(savedEff) ? savedEff : (targetService?.defaultEffort || null);
+      next.effort = choice?.efforts.includes(savedEff) ? savedEff : (activeInfo?.defaultEffort || targetService?.defaultEffort || null);
+      const restoredTier = saved?.serviceTier && choice ? resolveServiceTier(choice, saved.serviceTier)?.id || null : (choice?.defaultServiceTier || null);
+      if (restoredTier) next.serviceTier = restoredTier; else delete next.serviceTier;
     }
-    if (body.model !== undefined) {
-      const rawModel = String(body.model || '');
-      const rawEffort = body.effort ? String(body.effort) : null;
+    if (body.model !== undefined || body.serviceTier !== undefined) {
       const effProv = next.provider || 'claude';
       const catKey = effProv === 'gemini' && next.geminiAccount ? `gemini:${next.geminiAccount}` : effProv;
+      const rawModel = body.model !== undefined ? String(body.model || '') : String(next.model || 'default');
+      const rawEffort = body.effort !== undefined ? (body.effort ? String(body.effort) : null) : (body.model !== undefined ? null : (next.effort || null));
+      const rawTier = body.serviceTier !== undefined ? (body.serviceTier ? String(body.serviceTier) : null) : null;
       let m;
-      try { m = catalog.validate(rawModel, rawEffort, catKey); } catch (err) { throw new HttpError(400, err.message); }
+      try { m = catalog.validate(rawModel, rawEffort, catKey, rawTier); } catch (err) { throw new HttpError(400, err.message); }
       next.model = m.value;
       next.effort = rawEffort || m.inferredEffort || null;
+      const resolvedTier = body.serviceTier !== undefined
+        ? (rawTier ? resolveServiceTier(m, rawTier)?.id || null : null)
+        : (next.serviceTier ? resolveServiceTier(m, next.serviceTier)?.id || null : null);
+      if (resolvedTier) next.serviceTier = resolvedTier; else delete next.serviceTier;
     }
     if (body.maxRuns !== undefined) {
       const n = Number(body.maxRuns);
@@ -151,7 +166,10 @@ export function createAccountRoutes({
       }
     }
     if (path === '/api/events' && method === 'GET') {
-      const init = { ui: { uiConfig: ui.get(), ...ui.meta(), lifecycle: ui.lifecycle(), init: true, mutation: null } };
+      const init = {
+        ui: { uiConfig: ui.get(), ...ui.meta(), lifecycle: ui.lifecycle(), init: true, mutation: null },
+        behavior: { insights: ui.behavior.insights() },
+      };
       if (versionService) init.version = { version: versionService.summary() };
       if (notifications) init.notify = { unread: notifications.unreadCount() };
       events.subscribe(res, init);
@@ -291,16 +309,6 @@ export function createAccountRoutes({
     return sendJson(res, 200, slot.view());
   }
 
-  function geminiAccountsApi(res) {
-    const active = activeGeminiAccount();
-    return sendJson(res, 200, {
-      accounts: visibleGeminiAccounts().map((a) => {
-        const svc = geminiService(a.id);
-        return { id: a.id, name: a.name, active: a === active, email: svc?.email || null, plan: svc?.plan || null };
-      }),
-    });
-  }
-
   function claudeAccountsApi(res) {
     refreshClaudeAccountsLazy();
     const active = activeAccount();
@@ -357,15 +365,36 @@ export function createAccountRoutes({
   }
 
   async function commandsApi(res, url) {
-    const rt = (url.searchParams.get('runtime') && resolveRuntime(url.searchParams.get('runtime'))) || defaultRuntime();
+    const requested = url.searchParams.get('runtime');
+    const rt = (requested && resolveRuntime(requested)) || defaultRuntime();
     if (!featuresOf(rt).commands) return sendJson(res, 200, { commands: [] });
-    const account = rt.machine ? remoteSvcs.service(catalogKey(rt))?.account : accountService(rt.account);
-    if (!account) return sendJson(res, 200, { commands: [] });
-    if (!account.data) {
-      try { await account.get(); } catch (err) { throw new HttpError(502, `读取指令列表失败：${err.message}`); }
+    if (rt.machine) {
+      const key = catalogKey(rt);
+      const svc = remoteSvcs.service(key);
+      if (!svc) return sendJson(res, 200, { commands: [] });
+      const list = typeof svc.commands === 'function' ? svc.commands() : (svc.account?.commands?.() || []);
+      const fetched = Boolean(svc.fetchedAt || svc.account?.data);
+      if (!fetched && !svc.refreshing && !svc.probing && !svc.account?.probing) remoteSvcs.refresh(key).catch(() => {});
+      return sendJson(res, 200, { commands: list, loading: Boolean(!list.length && (!fetched || svc.refreshing || svc.probing || svc.account?.probing)) });
     }
-    return sendJson(res, 200, { commands: account.commands() });
+    if (rt.provider === 'claude') {
+      const account = accountService(rt.account);
+      if (!account) return sendJson(res, 200, { commands: [] });
+      if (!account.data) {
+        try { await account.get(); } catch (err) { throw new HttpError(502, `读取指令列表失败：${err.message}`); }
+      }
+      return sendJson(res, 200, { commands: account.commands() });
+    }
+    const svc = providerService(catalogKey(rt));
+    if (!svc) return sendJson(res, 200, { commands: [] });
+    let list = typeof svc.commands === 'function' ? svc.commands() : [];
+    if (!list.length && !svc.fetchedAt && typeof svc.refresh === 'function') {
+      const pending = svc.probing || svc.checking || svc.refresh();
+      await Promise.race([Promise.resolve(pending).catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
+      list = typeof svc.commands === 'function' ? svc.commands() : [];
+    }
+    return sendJson(res, 200, { commands: list, loading: Boolean(!list.length && (svc.probing || svc.checking)) });
   }
 
-  return { login, logout, updatePrefs, uiApi, providersApi, checkProvider, acpDiagnostics, claudeAccountsApi, geminiAccountsApi, accountApi, resetCredit, commandsApi };
+  return { login, logout, updatePrefs, uiApi, providersApi, checkProvider, acpDiagnostics, claudeAccountsApi, accountApi, resetCredit, commandsApi };
 }

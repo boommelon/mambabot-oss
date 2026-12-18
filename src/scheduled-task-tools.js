@@ -2,6 +2,8 @@ const scopeField = { type: ['string', 'null'], description: '工作空间 id（�
 const timingFields = {
   scheduleKind: { type: 'string', enum: ['cron', 'once'], description: '重复任务使用 cron，单次任务使用 once 并提供 runAt' },
   runAt: { type: 'string', description: '单次执行时间，ISO 8601；不带时区时按服务器时间解释' },
+  timeoutSec: { type: 'integer', minimum: 60, maximum: 14400, description: '可选：最长总运行上限（秒，默认 3600，即 60 分钟）' },
+  stallTimeoutSec: { type: 'integer', minimum: 0, maximum: 3600, description: '可选：连续无输出响应超时（秒，默认 600，即 10 分钟；0 表示关闭卡死检测）' },
 };
 
 export const SCHEDULED_TASK_TOOLS = [

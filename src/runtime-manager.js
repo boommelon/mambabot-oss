@@ -2,7 +2,9 @@
 // so server.js stays slim and within architectural line-count guardrails. Pure domain module
 // with zero HTTP/route imports.
 import { homedir } from 'node:os';
+import { basename } from 'node:path';
 import { GeminiService } from './gemini.js';
+import { GeminiLogin, accountLabel, baseAccounts, profilesRoot, scanProfiles } from './gemini-accounts.js';
 import { CodexService } from './codex.js';
 import { PROVIDERS, catalogKey, idOfRuntime, machineField, parseRuntime, runtimeId } from './runtimes.js';
 import { REMOTE_FEATURES, RemoteHosts, RemoteServices, TOOL_NAME, shortVersion } from './remote-runtimes.js';
@@ -11,37 +13,89 @@ import { sharesProjects } from './claude-accounts.js';
 import { pathTo } from './store.js';
 import { ACP_ADAPTERS, ACP_FEATURES, acpAdapter } from './acp-adapters.js';
 import { AcpService } from './acp-service.js';
+import { resolveServiceTier, semverGte } from './vendor-caps.js';
 
 const RECHECK_FAILED_MS = 10 * 60 * 1000;
 const RECHECK_ACCOUNT_MS = 30 * 1000;
 
 export const FEATURES = {
   ...ACP_FEATURES,
-  claude: { compact: true, btw: true, context: true, commands: true },
-  codex: { compact: true, btw: true, context: true, commands: false },
-  gemini: { compact: true, btw: true, context: true, commands: false },
+  claude: { compact: true, btw: true, context: true, commands: true, liveSteer: true },
+  codex: { compact: true, btw: true, context: true, commands: true, liveSteer: true },
+  gemini: { compact: true, btw: true, context: true, commands: true, liveSteer: true },
 };
 
 export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
-  const geminiAccounts = cfg.geminiAccounts || [];
+  // Antigravity accounts (gemini-accounts.js): the primary profile (id null) plus every signed-in
+  // profile found on disk. `cfg.geminiAccounts` becomes this live list, read by hostfiles.js,
+  // cli-settings.js and extension-catalog.js, and grows when an account is added at runtime.
+  const geminiAccounts = baseAccounts(cfg, cfg.geminiAccounts || []);
+  cfg.geminiAccounts = geminiAccounts;
+  for (const dir of cfg.geminiBin ? await scanProfiles(profilesRoot(cfg)) : []) {
+    if (!geminiAccounts.some((a) => a.dir === dir)) geminiAccounts.push({ id: dir, name: basename(dir), dir, managed: true });
+  }
   const geminiServices = new Map(geminiAccounts.map((a) => [a.id, new GeminiService(cfg, { dir: a.dir, accountId: a.id })]));
-  const gemini = geminiAccounts.length ? geminiServices.get(geminiAccounts[0].id) : new GeminiService(cfg);
+  const gemini = geminiServices.get(null);
   const codex = new CodexService(cfg);
   const external = new Map(ACP_ADAPTERS.filter((d) => cfg.acpProviders?.includes(d.id))
     .map(({ id }) => [id, new AcpService(cfg, id)]));
   catalog.external = external;
   if (cfg.geminiBin) {
-    if (geminiAccounts.length) await Promise.all(geminiAccounts.map((a) => geminiServices.get(a.id).load()));
-    else await gemini.load();
+    await Promise.all(geminiAccounts.map((a) => geminiServices.get(a.id).load()));
   }
   if (cfg.codexBin) await codex.load();
 
-  const visibleGeminiAccounts = () => geminiAccounts.filter((a, i) => i === 0 || geminiServices.get(a.id)?.authState !== 'logged_out');
-  const geminiAccountById = (id) => visibleGeminiAccounts().find((a) => a.id === id) || null;
-  const activeGeminiAccount = () => geminiAccountById(getPrefs().geminiAccount) || visibleGeminiAccounts()[0] || null;
-  const geminiService = (accountId = null) => (geminiAccounts.length
-    ? (geminiServices.get((geminiAccountById(accountId) || activeGeminiAccount())?.id) || gemini)
-    : gemini);
+  // Signed-in profiles. A discovered profile of a Google account already listed is hidden; the
+  // primary and configured ones always stay, so chats bound to them keep resolving.
+  const visibleGeminiAccounts = () => {
+    const seen = new Set(geminiAccounts.filter((a) => !a.managed).map((a) => geminiServices.get(a.id)?.email).filter(Boolean));
+    return geminiAccounts.filter((a) => {
+      const svc = geminiServices.get(a.id);
+      if (!a.primary && svc?.authState === 'logged_out') return false;
+      if (!a.managed || !svc?.email) return true;
+      if (seen.has(svc.email)) return false;
+      seen.add(svc.email);
+      return true;
+    });
+  };
+  const primaryGemini = geminiAccounts[0];
+  // No id means the primary profile; a profile is also found by its directory (ids of old installs).
+  const geminiAccountById = (id) => (!id ? primaryGemini
+    : visibleGeminiAccounts().find((a) => a.id === id || a.dir === id) || null);
+  const activeGeminiAccount = () => geminiAccountById(getPrefs().geminiAccount) || primaryGemini;
+  const geminiService = (accountId = null) => geminiServices.get(geminiAccountById(accountId)?.id ?? null) || gemini;
+
+  /** Adopts a signed-in profile at runtime: `{ email }`, or `{ duplicate }` when that Google account is already listed. */
+  const adopting = new Map(); // dir -> promise: the page's sign-in and a re-scan can meet on one profile
+  function addGeminiProfile(dir) {
+    if (!adopting.has(dir)) adopting.set(dir, adoptGeminiProfile(dir).finally(() => adopting.delete(dir)));
+    return adopting.get(dir);
+  }
+  async function adoptGeminiProfile(dir) {
+    const known = geminiAccounts.find((a) => a.dir === dir);
+    if (known) return { email: geminiServices.get(known.id)?.email || null };
+    const svc = new GeminiService(cfg, { dir, accountId: dir });
+    await svc.load();
+    if (svc.authState === 'logged_out') throw new Error('这个目录里没有登录信息');
+    const dup = svc.email && visibleGeminiAccounts().find((a) => geminiServices.get(a.id)?.email === svc.email);
+    if (dup) return { duplicate: svc.email };
+    geminiAccounts.push({ id: dir, name: basename(dir), dir, managed: true });
+    geminiServices.set(dir, svc);
+    await svc.refresh().catch((err) => log.warn('Antigravity 新账号模型列表读取失败', err.message));
+    svc.check().catch((err) => log.warn('Antigravity 新账号连接检查失败', err.message));
+    log.info(`已添加 Antigravity 账号 ${svc.email || dir}`);
+    return { email: svc.email || null };
+  }
+  let lastScan = 0;
+  /** Picks up profiles signed in outside the web page (cheap directory listing, at most every 5 s). */
+  async function rescanGeminiProfiles() {
+    if (!cfg.geminiBin || Date.now() - lastScan < 5000) return;
+    lastScan = Date.now();
+    for (const dir of await scanProfiles(profilesRoot(cfg))) {
+      if (!geminiAccounts.some((a) => a.dir === dir)) await addGeminiProfile(dir).catch(() => {});
+    }
+  }
+  const geminiLogin = new GeminiLogin(cfg, { onSignedIn: addGeminiProfile, log });
   const geminiDirOf = (accountId = null) => geminiService(accountId).dir;
   const geminiBrand = gemini.flavor === 'gemini-cli' ? 'Gemini CLI' : 'Antigravity';
 
@@ -75,14 +129,14 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     ...(catalog.probing ? [catalog.probing] : []),
     ...configured.filter((p) => p !== 'claude' && p !== provider())
       .map((p) => providerService(p).refresh().catch((err) => log.warn(`${p} 模型列表读取失败`, err.message))),
-    ...(cfg.geminiBin ? visibleGeminiAccounts().slice(1).map((a) => geminiServices.get(a.id).refresh().catch(() => {})) : []),
+    ...(cfg.geminiBin ? visibleGeminiAccounts().filter((a) => !a.primary).map((a) => geminiServices.get(a.id).refresh().catch(() => {})) : []),
   ]);
 
   function checkLocalServices() {
     if (cfg.autoCheckServices === false) return;
     const svcs = [];
     for (const p of configured) {
-      if (p === 'gemini' && geminiAccounts.length) {
+      if (p === 'gemini') {
         for (const a of visibleGeminiAccounts()) svcs.push(['gemini', geminiServices.get(a.id)]);
       } else if (p !== 'claude') svcs.push([p, providerService(p)]);
     }
@@ -143,8 +197,8 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     if (rt.machine) return remoteHosts.get(rt.machine)?.tools?.includes(rt.provider) ? rt : null;
     if (!configured.includes(rt.provider)) return null;
     if (rt.provider === 'gemini') {
-      if (!geminiAccounts.length) return rt.account ? null : { provider: 'gemini', account: null };
-      const a = rt.account ? geminiAccountById(rt.account) : activeGeminiAccount();
+      // `gemini` without an account is the primary profile; the default for new chats is defaultRuntime's.
+      const a = geminiAccountById(rt.account);
       return a ? { provider: 'gemini', account: a.id } : null;
     }
     if (rt.provider !== 'claude') return { provider: rt.provider, account: null };
@@ -163,30 +217,49 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   };
 
   const serviceOf = (key) => (String(key).includes('@') ? remoteSvcs.service(key) : providerService(key));
-  const featuresOf = (rt) => (rt?.machine ? REMOTE_FEATURES[rt.provider] : FEATURES[rt?.provider]) || FEATURES.claude;
+  const featuresOf = (rt) => {
+    const base = (rt?.machine ? REMOTE_FEATURES[rt.provider] : FEATURES[rt?.provider]) || FEATURES.claude;
+    if (!rt) return base;
+    const svc = serviceOf(catalogKey(rt));
+    if (rt.provider === 'gemini') {
+      const ver = svc?.version || (rt.machine ? remoteHosts.view(remoteHosts.get(rt.machine)).tools?.gemini?.version : null);
+      const liveSteer = svc?.flavor !== 'gemini-cli' && (!ver || semverGte(ver, '1.5.30'));
+      return { ...base, liveSteer };
+    }
+    if (acpAdapter(rt.provider)) return { ...base, liveSteer: Boolean(svc?.supportsSteer) };
+    return base;
+  };
 
   const defaultSel = (p) => {
     const prefs = getPrefs();
-    const saved = p === provider() ? { model: prefs.model, effort: prefs.effort } : prefs.providerModels?.[p];
+    const saved = p === provider() ? { model: prefs.model, effort: prefs.effort, serviceTier: prefs.serviceTier || null } : prefs.providerModels?.[p];
     const list = catalog.modelsFor(p);
     const m = saved?.model ? catalog.find(saved.model, p) : null;
     if (m) {
       const eff = saved.effort || m.inferredEffort || null;
-      return { model: m.value, effort: eff && m.efforts.includes(eff) ? eff : null };
+      const tier = saved.serviceTier ? resolveServiceTier(m, saved.serviceTier)?.id || null : null;
+      return { model: m.value, effort: eff && m.efforts.includes(eff) ? eff : null, ...(tier ? { serviceTier: tier } : {}) };
     }
     const defModel = serviceOf(p)?.defaultModel || (String(p).startsWith('claude') ? 'default' : list[0]?.value) || 'default';
     const defInfo = catalog.find(defModel, p);
-    return { model: defInfo?.value || defModel, effort: defInfo?.inferredEffort || serviceOf(p)?.defaultEffort || null };
+    const defTier = defInfo?.defaultServiceTier || null;
+    return { model: defInfo?.value || defModel, effort: defInfo?.inferredEffort || defInfo?.defaultEffort || serviceOf(p)?.defaultEffort || null, ...(defTier ? { serviceTier: defTier } : {}) };
   };
 
   const prefsView = () => {
     const prefs = getPrefs();
     const rt = defaultRuntime();
     if (rt.machine) return { ...prefs, ...defaultSel(catalogKey(rt)) };
-    const m = catalog.find(prefs.model, rt.provider);
-    if (m && m.value !== prefs.model) {
+    const key = catalogKey(rt);
+    const m = catalog.find(prefs.model, key);
+    if (m) {
       const eff = prefs.effort || m.inferredEffort || null;
-      return { ...prefs, model: m.value, effort: eff && m.efforts.includes(eff) ? eff : null };
+      const tier = prefs.serviceTier ? resolveServiceTier(m, prefs.serviceTier)?.id || null : null;
+      if (m.value !== prefs.model || (prefs.serviceTier || null) !== tier) {
+        const out = { ...prefs, model: m.value, effort: eff && m.efforts.includes(eff) ? eff : null };
+        if (tier) out.serviceTier = tier; else delete out.serviceTier;
+        return out;
+      }
     }
     return prefs;
   };
@@ -239,7 +312,8 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     const entry = (p, account, name, detail, short = '') => {
       const key = p === 'gemini' && account ? `gemini:${account}` : p;
       return {
-        id: runtimeId(p, account), provider: p, account, name, ...(short ? { short } : {}), detail, ...status(key), features: FEATURES[p],
+        id: runtimeId(p, account), provider: p, account, name, ...(short ? { short } : {}), detail, ...status(key),
+        features: featuresOf({ provider: p, account }),
         defaultModel: defaultSel(key), models: withFresh(catalog.modelsFor(key)),
       };
     };
@@ -255,17 +329,14 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     }
     if (configured.includes('gemini')) {
       const visGem = visibleGeminiAccounts();
-      if (visGem.length) {
-        for (const a of visGem) {
-          const svc = geminiServices.get(a.id) || gemini;
-          list.push(entry(
-            'gemini', a.id, visGem.length > 1 ? `${geminiBrand} · ${a.name}` : `${geminiBrand} · Google AI`,
-            [svc.email, svc.plan].filter(Boolean).join(' · '),
-            visGem.length > 1 ? `${geminiBrand} ${a.name}` : geminiBrand,
-          ));
-        }
-      } else {
-        list.push(entry('gemini', null, `${geminiBrand} · Google AI`, [gemini.email, gemini.plan].filter(Boolean).join(' · '), geminiBrand));
+      for (const a of visGem) {
+        const svc = geminiServices.get(a.id) || gemini;
+        const label = accountLabel(a, svc.email);
+        list.push(entry(
+          'gemini', a.id, visGem.length > 1 ? `${geminiBrand} · ${label}` : `${geminiBrand} · Google AI`,
+          [svc.email, svc.plan].filter(Boolean).join(' · '),
+          visGem.length > 1 ? `${geminiBrand} ${label}` : geminiBrand,
+        ));
       }
     }
     for (const [id, service] of external) {
@@ -281,7 +352,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
         name: `${TOOL_NAME[e.provider]} · ${e.name}`, short: `${e.name} ${TOOL_NAME[e.provider]}`,
         detail: ['在这台电脑上运行', who, version ? `v${shortVersion(version)}` : ''].filter(Boolean).join(' · '),
         available: a.state === 'ready', message: a.state === 'unknown' || !a.state ? '正在连接这台电脑…' : a.message,
-        features: REMOTE_FEATURES[e.provider], defaultModel: defaultSel(e.key), models: withFresh(catalog.modelsFor(e.key)),
+        features: featuresOf({ provider: e.provider, account: null, machine: e.host }), defaultModel: defaultSel(e.key), models: withFresh(catalog.modelsFor(e.key)),
       });
     }
     return list;
@@ -306,7 +377,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
       configured.push(p);
       configured.sort((a, b) => PROVIDERS.indexOf(a) - PROVIDERS.indexOf(b));
     }
-    const svcs = p === 'gemini' && geminiAccounts.length ? [...geminiServices.values()] : [providerService(p)].filter(Boolean);
+    const svcs = p === 'gemini' ? [...geminiServices.values()] : [providerService(p)].filter(Boolean);
     await Promise.all(svcs.map((s) => s.load()));
     svcs.forEach((s) => s.refresh().catch((err) => log.warn(`${p} 模型列表读取失败`, err.message)));
     checkLocalServices();
@@ -314,6 +385,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
 
   return {
     adopt, configured, listsReady, gemini, geminiBrand, geminiService, visibleGeminiAccounts, activeGeminiAccount, geminiAccountById,
+    geminiLogin, rescanGeminiProfiles, geminiLabel: (a) => accountLabel(a, geminiServices.get(a.id)?.email),
     geminiDirOf, codex, remoteHosts, remoteSvcs, checkLocalServices, refreshClaudeAccountsLazy, visibleClaudeAccounts,
     activeAccount, accountById, accountService, accountServices, claudeAccountLabel, dirOf, claudeDir,
     provider, providerService, providerName, resolveRuntime, defaultRuntime, serviceOf, featuresOf,

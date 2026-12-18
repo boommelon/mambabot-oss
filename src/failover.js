@@ -12,6 +12,7 @@ import { AUTH_ERROR } from './codex.js';
 import { VERIFICATION_REQUIRED } from './gemini-protocol.js';
 import { catalogKey, idOfRuntime } from './runtimes.js';
 import { continuationNotes } from './handoff.js';
+import { DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC } from './run-watchdog.js';
 
 export const FAILOVER_SCOPES = ['all', 'scheduledOnly'];
 export const MAX_CHAIN = 6;
@@ -219,7 +220,9 @@ export class Failover {
     if ((conv.projectId ?? null) !== expectedProjectId || (taskId && (!task || (task.projectId ?? null) !== expectedProjectId))) return false;
     const continuation = continuationNotes(conv, msg);
     const extra = taskId ? {
-      scheduledTaskId: taskId, permissionModeOverride: task?.permissionMode || 'inherit', timeoutSec: task?.timeoutSec || 600,
+      scheduledTaskId: taskId, permissionModeOverride: task?.permissionMode || 'inherit',
+      timeoutSec: task?.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
+      stallTimeoutSec: task?.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
     } : {};
     for (const c of list) {
       // The owner went on with this chat meanwhile: the failed reply stays as it is.

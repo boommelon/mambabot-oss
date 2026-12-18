@@ -6,6 +6,7 @@ import { RfbFilter } from './browser.js';
 import { acceptUpgrade, bridge, rejectUpgrade } from './ws.js';
 import { describeCron, nextRun, parseCron } from './schedule.js';
 import { DEFAULT_ROOT, FileError } from './projects.js';
+import { createProjectWithRemote } from './projects-mcp.js';
 import { buildPreview, previewPart, sendFile, typeOf } from './preview.js';
 import { displayPath } from './machines.js';
 import { PING } from './events.js';
@@ -16,7 +17,7 @@ const MAX_COMMAND = 20000;
 export function createPanelRoutes({
   cfg, log, sessions, store, runs, scheduler, serverZone, projects, machines,
   remoteHosts, remoteSvcs, runtimeList, clearRemoteDefault, terminal, browser,
-  uploads, hostFiles, remoteImages, cwdOf,
+  uploads, hostFiles, remoteImages, cwdOf, events = null,
 }) {
   const tasksPayload = (projectId) => ({
     tasks: scheduler.list(projectId), projects: projects.list().map(({ id, name }) => ({ id, name })),
@@ -118,15 +119,12 @@ export function createPanelRoutes({
       if (method === 'POST') {
         const body = await readBody(req);
         return wrap(async () => {
-          let remote = null;
-          if (body.machineId) {
-            const m = machines.get(String(body.machineId));
-            if (!m) throw new HttpError(400, '远程机器不存在');
-            const resolved = await machines.resolveProjectDir(m.id, String(body.remoteDir || ''));
-            remote = { machineId: m.id, path: resolved.path };
-          }
-          const project = await projects.create({ name: body.name, dir: remote ? '' : body.dir, remote });
-          log.info(`新建项目 ${project.name} -> ${project.dir}${remote ? `（远程 ${remote.path}）` : ''}`);
+          const project = await createProjectWithRemote({
+            projects, machines, name: body.name, dir: body.dir,
+            machineId: body.machineId, remoteDir: body.remoteDir, pinned: Boolean(body.pinned),
+          });
+          log.info(`新建项目 ${project.name} -> ${project.dir}${project.remote ? `（远程 ${project.remote.path}）` : ''}`);
+          events?.emit('projects', { action: 'create', projectId: project.id });
           return sendJson(res, 201, { project: projectView(project), ...projectsPayload() });
         });
       }
@@ -135,7 +133,11 @@ export function createPanelRoutes({
     if (path === '/api/projects/order') {
       if (method !== 'PUT') throw new HttpError(405, '不支持的请求方法');
       const body = await readBody(req);
-      return wrap(async () => { await projects.reorder(body.ids); return sendJson(res, 200, projectsPayload()); });
+      return wrap(async () => {
+        await projects.reorder(body.ids);
+        events?.emit('projects', { action: 'reorder' });
+        return sendJson(res, 200, projectsPayload());
+      });
     }
     const pm = path.match(/^\/api\/projects\/([^/]+)(?:\/(tree|file|raw|part))?$/);
     if (!pm || !(ID_RE.test(pm[1]) || (pm[1] === DEFAULT_ROOT && pm[2]))) throw new HttpError(404, '接口不存在');
@@ -143,7 +145,11 @@ export function createPanelRoutes({
     if (!action && method === 'PATCH') {
       const body = await readBody(req);
       const pinned = body.pinned === undefined ? undefined : Boolean(body.pinned);
-      return wrap(async () => { await projects.update(key, { name: body.name, pinned }); return sendJson(res, 200, projectsPayload()); });
+      return wrap(async () => {
+        await projects.update(key, { name: body.name, pinned });
+        events?.emit('projects', { action: 'update', projectId: key });
+        return sendJson(res, 200, projectsPayload());
+      });
     }
     if (!action && method === 'DELETE') {
       if (!projects.get(key)) throw new HttpError(404, '项目不存在');
@@ -155,6 +161,7 @@ export function createPanelRoutes({
         delete conv.projectId;
         await store.saveNow(conv);
       }
+      events?.emit('projects', { action: 'delete', projectId: key });
       return sendJson(res, 200, projectsPayload());
     }
     if (method !== 'GET' || !action) throw new HttpError(405, '不支持的请求方法');

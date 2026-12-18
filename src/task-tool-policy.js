@@ -5,6 +5,7 @@ export const SAFE_UI_MCP_TOOLS = [
   ...FAILOVER_TOOL_NAMES, 'get_cli_settings', 'set_cli_setting',
 ];
 export const SAFE_SNIPPET_TOOLS = ['list_prompt_templates', 'save_prompt_template'];
+export const SAFE_PROJECT_TOOLS = ['list_projects'];
 
 // Keep the namespace: the same tool name on any other MCP server still requires approval.
 function taskName(value) {
@@ -14,4 +15,5 @@ function taskName(value) {
 
 export const isSafeUiMcpTool = (value) => SAFE_UI_MCP_TOOLS.includes(taskName(value));
 export const isSafeSnippetTool = (value) => SAFE_SNIPPET_TOOLS.includes(taskName(value));
-export const isSafeTaskTool = (value) => isSafeUiMcpTool(value) || isSafeSnippetTool(value);
+export const isSafeProjectTool = (value) => SAFE_PROJECT_TOOLS.includes(taskName(value));
+export const isSafeTaskTool = (value) => isSafeUiMcpTool(value) || isSafeSnippetTool(value) || isSafeProjectTool(value);

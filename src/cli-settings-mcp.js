@@ -28,7 +28,7 @@ export const CLI_SETTINGS_TOOLS = [
       additionalProperties: false,
       properties: {
         tool: { type: 'string', enum: [...TOOL_IDS, 'all'], description: 'all 仅用于 compactAt。' },
-        key: { type: 'string', description: '设置名（如 compactAt、autoCompactEnabled、model_reasoning_effort、env.BASH_DEFAULT_TIMEOUT_MS）。' },
+        key: { type: 'string', description: '设置名（如 compactAt、defaultEffort、autoCompactEnabled、model_reasoning_effort、env.BASH_DEFAULT_TIMEOUT_MS）。' },
         value: { type: 'string', description: '新值，数字和开关也写成字符串（"80"、"true"、"high"）；空字符串恢复 CLI 默认。' },
       },
     },
@@ -37,8 +37,10 @@ export const CLI_SETTINGS_TOOLS = [
 
 export const CLI_SETTINGS_TOOL_NAMES = new Set(CLI_SETTINGS_TOOLS.map((t) => t.name));
 
+const wireKey = (k) => (k === '@compactAt' ? 'compactAt' : k === '@defaultEffort' ? 'defaultEffort' : k);
+
 const brief = (f) => ({
-  key: f.key === '@compactAt' ? 'compactAt' : f.key, ...(f.label ? { label: f.label } : {}), type: f.type,
+  key: wireKey(f.key), ...(f.label ? { label: f.label } : {}), type: f.type,
   ...(f.enum ? { enum: f.enum } : {}), ...(f.min !== undefined ? { min: f.min } : {}), ...(f.max !== undefined ? { max: f.max } : {}),
   ...(f.unit ? { unit: f.unit } : {}), value: f.value ?? null, ...(f.default !== undefined ? { default: f.default } : {}),
   ...(f.description ? { description: f.description.slice(0, 200) } : {}),
@@ -61,19 +63,21 @@ export async function cliSettingsToolCall(settings, name, args = {}) {
   }
   if (name === 'set_cli_setting') {
     const compact = /^(compactAt|@compactAt|compact_at)$/i.test(String(args.key || ''));
+    const defEff = /^(defaultEffort|@defaultEffort|default_effort)$/i.test(String(args.key || ''));
     const targets = args.tool === 'all' ? (compact ? tools : []) : [ID[args.tool]].filter(Boolean);
     if (!targets.length) throw new Error(args.tool === 'all' ? 'tool=all 只能用于 compactAt' : `未知的 CLI：${args.tool}`);
     const done = [];
     const skipped = [];
     for (const t of targets) {
       if (!tools.includes(t)) { skipped.push({ tool: t, reason: '本机没有这个 CLI' }); continue; }
-      try { done.push(await settings.set(t, compact ? '@compactAt' : args.key, args.value ?? null)); } catch (err) {
+      const mapped = compact ? '@compactAt' : (defEff && t === 'agy' ? '@defaultEffort' : args.key);
+      try { done.push(await settings.set(t, mapped, args.value ?? null)); } catch (err) {
         if (args.tool !== 'all') throw err;
         skipped.push({ tool: t, reason: err.message });
       }
     }
     if (!done.length) throw new Error(skipped.map((s) => s.reason).join('；') || '没有可改的 CLI');
-    return { updated: done.map((d) => ({ ...d, key: d.key === '@compactAt' ? 'compactAt' : d.key })), skipped, note: '从下一条回复起生效。' };
+    return { updated: done.map((d) => ({ ...d, key: wireKey(d.key) })), skipped, note: '从下一条回复起生效。' };
   }
   throw new Error(`未知工具 ${name}`);
 }

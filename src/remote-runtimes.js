@@ -13,9 +13,14 @@ import { GeminiService } from './gemini.js';
 import { normalizeModels } from './models.js';
 import { launcherCommand, launcherInput } from './remote-launcher.js';
 import { DurableChild, HOST_VERSION, HostConnection } from './run-link.js';
-import { REMOTE_BIN, REMOTE_PROVIDERS } from './runtimes.js';
-import { ACP_FEATURES, acpAdapter, adapterField } from './acp-adapters.js';
+import { REMOTE_BIN } from './runtimes.js';
+import { acpAdapter } from './acp-adapters.js';
 import { AcpService } from './acp-service.js';
+import {
+  ACCOUNT_FAILURE, CLI_NAME, REMOTE_FEATURES, REMOTE_TOOLS, TOOL_NAME, explainRemote, shortVersion,
+} from './remote-meta.js';
+
+export { ACCOUNT_FAILURE, REMOTE_FEATURES, REMOTE_TOOLS, TOOL_NAME, explainRemote, shortVersion };
 
 // Remote runtimes (跨电脑运行): a reply can run on one of the owner's own computers instead of
 // this server, so the Claude Code / Codex / Antigravity logged in THERE does the work (its plan limits, its
@@ -32,33 +37,13 @@ import { AcpService } from './acp-service.js';
 // found out by a probe (launcher `probe` mode): the CLIs on PATH (or npm's shims) and versions.
 // Services are named as here (`claude`, `codex`, `gemini`); the command there is REMOTE_BIN's.
 
-export const REMOTE_TOOLS = REMOTE_PROVIDERS;
-export const TOOL_NAME = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', ...adapterField('name') };
-const CLI_NAME = { ...TOOL_NAME, claude: 'Claude Code' };
-// What the page offers for a service on another computer: no /btw (a second process there) and
-// no live Claude context probe (it reads this server's session files).
-export const REMOTE_FEATURES = {
-  ...ACP_FEATURES,
-  claude: { compact: true, btw: false, context: false, commands: true },
-  codex: { compact: true, btw: false, context: true, commands: false },
-  gemini: { compact: true, btw: false, context: true, commands: false },
-};
 const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PROBE_TIMEOUT_MS = 60 * 1000;
 const UPDATE_TIMEOUT_MS = 11 * 60 * 1000;
 const STATUS_TTL_MS = 10 * 60 * 1000;
 const OFFLINE_TTL_MS = 2 * 60 * 1000;
 const MAX_HOSTS = 20;
-
-/**
- * A reply that failed for a reason of that computer's account (logged out, no balance, plan
- * limit reached): the service there cannot take replies for now, whatever its CLI says at start-up.
- */
-export const ACCOUNT_FAILURE = /Failed to authenticate|Insufficient (account )?balance|credit balance|invalid api key|not logged in|unauthorized|usage limit|limit reached|hit your (?:\w+ )?limit|out of credits|quota|API Error: 40[123]/i;
 const FAILURE_HOLD_MS = 5 * 60 * 1000;
-
-/** Tool versions as the CLIs print them: `2.1.337 (Claude Code)`, `codex-cli 0.169.0`. */
-export const shortVersion = (v) => (String(v || '').match(/\d+\.\d+\.\d+[\w.-]*/) || [''])[0];
 
 const PLATFORM_OS = { win32: 'windows', linux: 'linux', darwin: 'macos', freebsd: 'linux' };
 /** Added to a remote `agy`'s environment: no update of itself while it serves a reply. */
@@ -403,23 +388,6 @@ export class RemoteHosts {
   }
 }
 
-/** A plain-language reason a remote run or check failed, from ssh's and the launcher's stderr. */
-export function explainRemote(name, stderr = '', code = null) {
-  const s = String(stderr || '');
-  let m;
-  if ((m = s.match(/MAMBABOT_NO_BIN (\S+)/))) return `「${name}」上没有找到 ${m[1]}（没有安装，或不在 PATH 里）。`;
-  if ((m = s.match(/MAMBABOT_NO_CWD ([^\r\n]+)/))) return `「${name}」上没有这个目录：${m[1].trim()}。`;
-  if (/MAMBABOT_GONE/.test(s)) return `「${name}」重启过，这条回复没能接上，已中断。`;
-  if (/MAMBABOT_LOST/.test(s)) return `和「${name}」断开太久，没能重新连上，这条回复已中断。`;
-  if (/MAMBABOT_HOST/.test(s)) return `「${name}」上的执行程序没能启动，请稍后再试。`;
-  if ((m = s.match(/MAMBABOT_SPAWN ([^\r\n]+)/))) return `「${name}」上的 CLI 启动失败：${m[1].trim().slice(0, 160)}`;
-  if (/node(\.exe)?['"]? *(is not recognized|: (command )?not found)|无法将[“"]?node/i.test(s)) return `「${name}」上没有 Node.js，无法远程启动 CLI。`;
-  if (code === 255 || /^ssh: |connection (refused|closed|timed out|reset)|could not resolve|no route to host|network is unreachable|kex_exchange|banner exchange|permission denied \(/im.test(s)) {
-    return `连不上「${name}」（离线、休眠或网络断开）。`;
-  }
-  return null;
-}
-
 class RemoteClaude {
   constructor(owner, host) {
     this.owner = owner;
@@ -462,6 +430,7 @@ class RemoteClaude {
   }
 
   get(opts) { return this.account.get(opts); }
+  commands() { return this.account.commands(); }
 
   noteFailure() { return Promise.resolve(this.set('error', `「${this.owner.nameOf(this.host)}」上的 Claude Code 登录可能已失效`)); }
 }
