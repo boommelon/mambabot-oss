@@ -2,6 +2,7 @@
 // Collaborative Memory & Distillation, Local Behavior Insights, and Safe Device Sign-Out.
 // Always closes via closeDialogStack so nested sheets never leak behind.
 import { icon } from './icons.js';
+import { clampLongPasteLimit, longPasteLimit, setLongPasteLimit } from './long-paste.js';
 import { el } from './dom.js';
 import { closeDialogStack } from './dialog-nav.js';
 import { drillGroup, drillRow } from './drilldown.js';
@@ -301,6 +302,21 @@ export function behaviorSettingsSection(section, h) {
       (on, inp) => commitUi({ telemetry: { enabled: on } }, h, () => { inp.checked = !on; }),
     ));
     sec.append(list);
+    const paste = el('label', 'ui-field');
+    const pasteInput = el('input');
+    pasteInput.type = 'number';
+    pasteInput.min = '1000';
+    pasteInput.max = '200000';
+    pasteInput.step = '1000';
+    pasteInput.value = String(longPasteLimit());
+    pasteInput.setAttribute('aria-label', '长文本自动转附件的字数');
+    paste.append(el('span', 'sheet-muted', '长文本粘贴超过这么多字就自动变成附件：'), pasteInput);
+    pasteInput.addEventListener('change', () => {
+      const n = setLongPasteLimit(clampLongPasteLimit(pasteInput.value));
+      pasteInput.value = String(n);
+      h.toast?.(`已设为 ${n.toLocaleString()} 字`);
+    });
+    sec.append(paste);
     if (telOn) {
       const cad = el('div', 'ui-field bh-cadence');
       const curDays = String(cfg.telemetry?.proactiveDays ?? 3);

@@ -130,6 +130,11 @@ export function openPlusMenu(anchor) {
   const items = visible.map((it) => toMenuItem(it, 'composer_plus'));
   if (items.length) items.push({ divider: true });
   items.push({
+    icon: 'file',
+    label: '把输入框文字转成 Markdown 附件',
+    run: () => window.dispatchEvent(new CustomEvent('mambabot:paste-as-md')),
+  });
+  items.push({
     icon: 'sliders',
     label: '调整按钮与菜单布局…',
     run: () => h.openLayoutEditor?.(),
