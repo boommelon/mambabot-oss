@@ -597,6 +597,12 @@ async function runProfile(browser, ctx, seeded, profile) {
   await page.locator('#settings-dialog .ua-subbar .seg button', { hasText: 'API 折算' }).click();
   await page.waitForTimeout(150);
   await checkAnalyticsGeometry('attribution-cost-monotonic');
+  const costLegend = await page.locator('#settings-dialog .ua-donut-legend .ua-leg-row').allInnerTexts();
+  assert.ok(costLegend.some((t) => /Claude/.test(t) && !/\$0\b/.test(t)), `${name}: Claude cost missing in API 折算 (${costLegend.join(' | ')})`);
+  assert.ok(costLegend.some((t) => /Codex/.test(t) && !/\$0\b/.test(t)), `${name}: Codex cost missing in API 折算 (${costLegend.join(' | ')})`);
+  assert.ok(costLegend.some((t) => /Antigravity/.test(t) && !/\$0\b/.test(t)), `${name}: Antigravity cost missing in API 折算 (${costLegend.join(' | ')})`);
+  await page.locator('#settings-dialog .us-analytics').scrollIntoViewIfNeeded();
+  await shot('04b2-usage-attribution-cost');
   await page.locator('#settings-dialog .ua-subbar .seg button', { hasText: '净 Tokens' }).click();
   await page.waitForTimeout(150);
   await page.locator('#settings-dialog .us-analytics').scrollIntoViewIfNeeded();

@@ -23,7 +23,7 @@ export function makeBucket(key, label) {
     runs: 0, humanRuns: 0, scheduledRuns: 0, failedRuns: 0,
     tokens: 0, nonCacheReadTokens: 0,
     inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0,
-    costUsd: 0, pricedRuns: 0, aiComputeMs: 0,
+    costUsd: 0, pricedRuns: 0, unpricedRuns: 0, aiComputeMs: 0,
   };
 }
 
@@ -43,6 +43,7 @@ export function addToBucket(map, key, label, r) {
   b.cacheReadTokens += r.cacheRead;
   b.costUsd = roundUsd(b.costUsd + r.costUsd);
   if (r.costBasis === 'reported' || r.costBasis === 'estimated') b.pricedRuns += 1;
+  else if (r.costBasis === 'unpriced') b.unpricedRuns += 1;
   b.aiComputeMs += r.durationMs;
   return b;
 }

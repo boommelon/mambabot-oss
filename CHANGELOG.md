@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-18 - v0.29.1: 补齐 2026 全系 Codex / Antigravity / Claude 官方 API 折算牌价与未定价诚实展示
+
+- **补齐 2026 官方 API 牌价表（`src/analytics-pricing.js`）**：此前折算表仅收录 2025 世代模型（`gpt-5` / `gemini-2.5` / `claude-*-4`），导致原生不上报 `costUsd` 的 Codex（`gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-5.4`, `gpt-5-codex`）与 Antigravity（`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-3.x`, 以及 Antigravity 侧调用的 `claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5` / `claude-fable-5-2`）在「API 折算」口径下全部落入未定价而显示 `$0`。现已按三家官方标准牌价（含缓存命中折扣）完整补齐，并兼容 Antigravity `-max` 推理档位后缀归一化。
+- **未定价模型诚实标识与折算覆盖率明示（`src/analytics-buckets.js`, `public/usage-charts.js`）**：按桶追踪 `unpricedRuns`，对无单一公开牌价的混合编排模型（如 `gemini-pro-orchestrator`）或未来新模型，不再误显示为 `$0 · 0%`，改为明确展示 `未定价` 与未折算次数，并在「API 折算」说明栏实时拆分 `CLI 实报` + `官方牌价估算` 金额及覆盖率。
+
 ## 2026-12-18 - v0.29.0: 用量与行为洞察中心重构（统一分析引擎、7×24 节律热力图、活跃时长、中英文词云与偏好画像）
 
 - **统一多月分析与归因引擎（`src/analytics-engine.js`, `src/analytics-extract.js`, `src/analytics-buckets.js`, `src/analytics-pricing.js`, `src/usage-analytics.js`, `src/run-hooks.js`, `src/routes-ecosystem.js`）**：

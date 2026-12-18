@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { extractConvFacts, canonicalizeTool } from '../src/analytics-extract.js';
 import { buildWordCloud, extractUtteranceTerms } from '../src/analytics-text.js';
 import { computeEngagement, computeCircadian, summarizeSurfaces, DAY_MS } from '../src/analytics-habits.js';
+import { normalizeModelId, resolveRunCost } from '../src/analytics-pricing.js';
 import { UnifiedAnalyticsEngine } from '../src/analytics-engine.js';
 import { UsageLedger } from '../src/usage-analytics.js';
 import { makeDirs, startApp, login, request } from './helpers.js';
@@ -234,6 +235,9 @@ test('v0.29 UnifiedAnalyticsEngine + HTTP /api/usage/analytics & /api/usage/proj
     assert.equal(resAll.status, 200);
     assert.equal(resAll.json.analytics.totalRuns, 3);
     assert.equal(resAll.json.analytics.scheduledRuns, 1);
+    const codexProv = resAll.json.analytics.byProvider.find((p) => p.key === 'codex');
+    assert.ok(codexProv && codexProv.costUsd > 0, 'Codex gpt-6.3-astra is priced via official 2026 API list rates');
+    assert.equal(codexProv.unpricedRuns, 0);
 
     const resProj = await api('GET', `/api/usage/project?id=${pid}&days=7&scope=human&tzOffset=480`);
     assert.equal(resProj.status, 200);
@@ -243,4 +247,38 @@ test('v0.29 UnifiedAnalyticsEngine + HTTP /api/usage/analytics & /api/usage/proj
     await ctx.app.close();
     await dirs.cleanup();
   }
+});
+
+test('analytics-pricing: 2026 Codex/Gemini/Claude models resolve accurately and hybrid orchestrators stay honestly unpriced', () => {
+  // Codex GPT-6.3 Astra: $8 in, $40 out, $0.40 cacheRead
+  const astra = resolveRunCost({ model: 'gpt-6.3-astra', input: 1_000_000, output: 100_000, cacheRead: 10_000_000 });
+  assert.equal(astra.basis, 'estimated');
+  assert.equal(astra.costUsd, 16); // $8 + $4 + $4
+
+  // Codex GPT-6.2 Sol: $2 in, $10 out, $0.10 cacheRead
+  const sol = resolveRunCost({ model: 'gpt-6.2-sol', input: 500_000, output: 100_000, cacheRead: 5_000_000 });
+  assert.equal(sol.basis, 'estimated');
+  assert.equal(sol.costUsd, 2.5); // $1 + $1 + $0.5
+
+  // Antigravity Gemini 4 Neon: $3 in, $15 out, $0.15 cacheRead
+  const neon = resolveRunCost({ model: 'gemini-4-neon', input: 1_000_000, output: 200_000, cacheRead: 10_000_000 });
+  assert.equal(neon.basis, 'estimated');
+  assert.equal(neon.costUsd, 7.5); // $3 + $3 + $1.5
+
+  // Antigravity Gemini 4 Carbon: $4 in, $20 out, $0.20 cacheRead
+  const carbon = resolveRunCost({ model: 'gemini-4-carbon', input: 500_000, output: 100_000, cacheRead: 5_000_000 });
+  assert.equal(carbon.basis, 'estimated');
+  assert.equal(carbon.costUsd, 5); // $2 + $2 + $1
+
+  // Antigravity running partner Claude Opus 5.5 with thinking suffix
+  const normOpus = normalizeModelId('claude-opus-5-5-max', 'gemini');
+  assert.equal(normOpus, 'claude-opus-5-5');
+  const opusEst = resolveRunCost({ model: normOpus, input: 1_000_000, output: 100_000, cacheRead: 5_000_000 });
+  assert.equal(opusEst.basis, 'estimated');
+  assert.equal(opusEst.costUsd, 7); // $4 + $2 + $1
+
+  // Hybrid Orchestrator has no single standalone API rate -> stays unpriced (never fabricated)
+  const orch = resolveRunCost({ model: 'gemini-pro-orchestrator', input: 100_000, output: 10_000, cacheRead: 1_000_000 });
+  assert.equal(orch.basis, 'unpriced');
+  assert.equal(orch.costUsd, 0);
 });

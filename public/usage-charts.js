@@ -17,7 +17,7 @@ const ATTR_METRICS = [
   { id: 'runs', label: '按次数', short: '次', read: (x) => x.runs || 0, fmt: (v) => `${Math.round(v)} 次`, compact: (v) => `${Math.round(v)}` },
   { id: 'tokens', label: '净 Tokens', short: 'tok', read: (x) => x.nonCacheReadTokens || 0, fmt: (v) => `${fmtTokens(v)} tok`, compact: (v) => fmtTokens(v) },
   { id: 'time', label: '计算耗时', short: '耗时', read: (x) => x.aiComputeMs || 0, fmt: (v) => fmtDuration(v), compact: (v) => fmtDuration(v) },
-  { id: 'cost', label: 'API 折算', short: 'USD', read: (x) => x.costUsd || 0, fmt: (v) => (v > 0 ? fmtUsd(v) : '套餐/未计价'), compact: (v) => (v > 0 ? fmtUsd(v) : '$0') },
+  { id: 'cost', label: 'API 折算', short: 'USD', read: (x) => x.costUsd || 0, fmt: (v, x) => (v > 0 ? fmtUsd(v) : (x?.unpricedRuns > 0 ? '未定价' : '—')), compact: (v, x) => (v > 0 ? fmtUsd(v) : (x?.unpricedRuns > 0 ? '未定价' : '$0')) },
 ];
 
 function groupIntoWeeks(daily) {
@@ -338,7 +338,13 @@ export function renderAttributionTab(data, uiState, { onStateChange, onOpenProje
   wrap.append(bar);
 
   if (metricDef.id === 'cost') {
-    wrap.append(el('p', 'ua-note', data.cost?.note || '金额为 API 牌价折算参考（订阅套餐并非实际扣费）；未上报或无公开费率的模型条宽为 0。'));
+    const c = data.cost || {};
+    const parts = [];
+    if (c.reportedCostUsd > 0) parts.push(`CLI 实报 ${fmtUsd(c.reportedCostUsd)}`);
+    if (c.estimatedCostUsd > 0) parts.push(`官方牌价估算 ${fmtUsd(c.estimatedCostUsd)}`);
+    const unp = c.unpricedRuns > 0 ? `；另有 ${c.unpricedRuns} 次混合编排/无公开牌价模型未折算` : '';
+    const extra = parts.length ? `（${parts.join(' + ')}，已覆盖 ${Math.round(c.coveragePct || 0)}% 调用${unp}）` : '';
+    wrap.append(el('p', 'ua-note', `${c.note || '金额为 API 牌价折算参考（订阅套餐并非实际扣费）；未上报或无公开费率的模型不强行估算。'}${extra}`));
   }
 
   // (c) 2-Column Visual Pair: Engine Share Donut + Token Anatomy 4-Segment Composition Bar
@@ -356,8 +362,13 @@ export function renderAttributionTab(data, uiState, { onStateChange, onOpenProje
 
   const paintDonut = () => {
     const picked = provRows.find((p) => p.key === activeProv);
-    const big = picked ? metricDef.compact(metricDef.read(picked)) : (provSum > 0 ? metricDef.compact(provSum) : '0');
-    const sub = picked ? `${picked.label} ${provSum ? Math.round((metricDef.read(picked) / provSum) * 100) : 0}%` : metricDef.label.replace(/^按/, '');
+    const big = picked ? metricDef.compact(metricDef.read(picked), picked) : (provSum > 0 ? metricDef.compact(provSum) : '0');
+    const pickedVal = picked ? metricDef.read(picked) : 0;
+    const sub = picked
+      ? (metricDef.id === 'cost' && pickedVal <= 0 && picked.unpricedRuns > 0
+        ? `${picked.label} · ${picked.unpricedRuns} 次未定价`
+        : `${picked.label} ${provSum ? Math.round((pickedVal / provSum) * 100) : 0}%`)
+      : metricDef.label.replace(/^按/, '');
     donutHost.replaceChildren(donutSvg({
       segments: provRows.map((p) => ({ key: p.key, label: p.label, value: metricDef.read(p) })),
       centerBig: big,
@@ -371,10 +382,13 @@ export function renderAttributionTab(data, uiState, { onStateChange, onOpenProje
       const pct = provSum > 0 ? Math.round((v / provSum) * 100) : 0;
       const btn = el('button', `ua-leg-row${activeProv === p.key ? ' is-active' : ''}`);
       btn.type = 'button';
+      const valText = metricDef.id === 'cost' && v <= 0 && p.unpricedRuns > 0
+        ? `未定价 · ${p.runs} 次`
+        : `${metricDef.compact(v, p)} · ${pct}%`;
       btn.append(
         el('span', `ua-dot ${providerCls(p.key)}`),
         el('span', 'ua-leg-name', p.label),
-        el('span', 'ua-leg-val', `${metricDef.compact(v)} · ${pct}%`),
+        el('span', 'ua-leg-val', valText),
       );
       btn.addEventListener('click', () => { activeProv = activeProv === p.key ? null : p.key; uiState.activeProv = activeProv; paintDonut(); });
       legList.append(btn);
@@ -438,7 +452,9 @@ export function renderAttributionTab(data, uiState, { onStateChange, onOpenProje
     visible.forEach((item, idx) => {
       const primaryVal = metricDef.read(item);
       const widthPct = maxVal > 0 && primaryVal > 0 ? Math.max(2, Math.round((primaryVal / maxVal) * 100)) : 0;
-      const share = totalVal > 0 && primaryVal > 0 ? `${Math.round((primaryVal / totalVal) * 100)}%` : '0%';
+      const share = totalVal > 0 && primaryVal > 0
+        ? `${Math.round((primaryVal / totalVal) * 100)}%`
+        : (metricDef.id === 'cost' && item.unpricedRuns > 0 ? '—' : '0%');
       const row = el(clickable ? 'button' : 'div', `ua-rank-row${clickable ? ' is-clickable' : ''}`);
       if (clickable) row.type = 'button';
 
@@ -449,7 +465,7 @@ export function renderAttributionTab(data, uiState, { onStateChange, onOpenProje
       left.append(el('span', 'ua-rank-lbl', item.label));
 
       const right = el('span', 'ua-rank-primary');
-      right.append(el('strong', '', metricDef.fmt(primaryVal)), el('span', 'ua-rank-pct', share));
+      right.append(el('strong', '', metricDef.fmt(primaryVal, item)), el('span', 'ua-rank-pct', share));
       if (clickable) right.append(icon('chevron-right', 14));
       top.append(left, right);
 
@@ -464,6 +480,7 @@ export function renderAttributionTab(data, uiState, { onStateChange, onOpenProje
         `净 ${fmtTokens(item.nonCacheReadTokens)} tok`,
         item.aiComputeMs ? `算力 ${fmtDuration(item.aiComputeMs)}` : null,
         item.costUsd > 0 ? fmtUsd(item.costUsd) : null,
+        item.unpricedRuns > 0 ? `未定价 ${item.unpricedRuns} 次` : null,
       ].filter(Boolean);
       sub.textContent = metaBits.join(' · ');
 
