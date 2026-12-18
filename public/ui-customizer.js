@@ -321,7 +321,10 @@ export function behaviorSettingsSection(section, h) {
   return makeLiveSlot(() => {
     const cfg = getUiConfig();
     const telOn = cfg.telemetry?.enabled !== false;
-    const sec = section('本机使用习惯与智能优化');
+    const insightsBtn = el('button', 'link-btn', '查看完整用量与词云画像 →');
+    insightsBtn.type = 'button';
+    insightsBtn.addEventListener('click', () => h.openUsage?.(null, { tab: 'portrait' }));
+    const sec = section('本机使用习惯与智能优化', insightsBtn);
     const list = el('div', 'ui-toggle-list');
     list.append(toggleRow(
       '记录本机界面交互习惯（零云端上传）',

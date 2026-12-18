@@ -5,7 +5,7 @@
 //    the page lists what it loaded ('mambabot:warm') so the very first visit also works offline.
 // 4. Strictly bypasses /api/*, /internal/*, /s/*, and non-GET requests so SSE/live streams stay untouched.
 
-const CACHE = 'mambabot-shell-v0.20';
+const CACHE = 'mambabot-shell-v0.29';
 const PRECACHE = ['/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest'];
 const NAV_WAIT_MS = 4000; // a stalled network (not an absent one) gets the cached page after this
 

@@ -1,12 +1,8 @@
-// Wave 3 Ecosystem UI blocks (mounted inside Settings L3 sub-pages & Usage Dashboard):
+// Wave 3 Ecosystem UI blocks (mounted inside Settings L3 sub-pages):
 // - Extensions / MCP / Skills / Rules 3-tab discovery & toggle manager
 // - Self-healing Doctor diagnostics panel
-// - 7d / 30d Local Usage & Cost Attribution analytics panel
 import { el } from './dom.js';
 import { diagnosticSample } from './acp-diagnostics.js';
-
-const fmtTokens = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n || 0));
-const fmtUsd = (c) => (!c ? '$0' : c < 0.01 ? `$${c.toFixed(4)}` : `$${c.toFixed(2)}`);
 
 const STATUS_META = {
   ok: { cls: 'ok', text: '正常' },
@@ -86,96 +82,4 @@ export function doctorSection(section, h) {
   load();
   sec._cleanup = () => { alive = false; };
   return sec;
-}
-
-/* ---------------- 3. 7d / 30d Usage & Cost Attribution (Usage Dashboard) ---------------- */
-
-export function analyticsBlock(h) {
-  const wrap = el('section', 'us-analytics');
-  let days = 7;
-  let alive = true;
-
-  const head = el('div', 'us-an-head');
-  head.append(el('strong', '', '历史用量与归因账本'));
-  const seg = el('div', 'seg');
-  seg.setAttribute('role', 'radiogroup');
-  seg.setAttribute('aria-label', '统计周期');
-  for (const d of [7, 30]) {
-    const b = el('button', '', `近 ${d} 天`);
-    b.type = 'button';
-    b.setAttribute('role', 'radio');
-    b.setAttribute('aria-checked', String(d === days));
-    b.tabIndex = d === days ? 0 : -1;
-    b.addEventListener('click', () => {
-      if (days === d) return;
-      days = d;
-      for (const btn of seg.querySelectorAll('button')) {
-        const on = btn === b;
-        btn.setAttribute('aria-checked', String(on));
-        btn.tabIndex = on ? 0 : -1;
-      }
-      load();
-    });
-    seg.append(b);
-  }
-  head.append(seg);
-  const content = el('div', 'us-an-body');
-  content.append(el('p', 'sheet-muted', '正在统计本机账本…'));
-  wrap.append(head, content);
-
-  const renderBars = (title, items) => {
-    if (!items?.length) return null;
-    const sec = el('div', 'us-an-group');
-    sec.append(el('h4', 'eco-h', title));
-    const maxVal = Math.max(1, ...items.map((x) => x.costUsd || x.tokens || x.runs));
-    for (const item of items.slice(0, 6)) {
-      const row = el('div', 'us-an-row');
-      const top = el('div', 'us-an-top');
-      top.append(
-        el('span', 'us-an-lbl', item.label),
-        el('span', 'us-an-val', `${item.runs} 次 · ${fmtTokens(item.tokens)} tok${item.costUsd ? ` · ${fmtUsd(item.costUsd)}` : ''}`),
-      );
-      const bar = el('div', 'usage-bar us-an-bar');
-      const fill = el('span', 'usage-fill');
-      const val = item.costUsd || item.tokens || item.runs;
-      fill.style.width = `${Math.max(4, Math.round((val / maxVal) * 100))}%`;
-      bar.append(fill);
-      row.append(top, bar);
-      sec.append(row);
-    }
-    return sec;
-  };
-
-  const load = async () => {
-    try {
-      const { analytics: a } = await h.api(`/api/usage/analytics?days=${days}`);
-      if (!alive) return;
-      content.replaceChildren();
-      if (!a?.totalRuns) {
-        content.append(el('p', 'sheet-muted', `近 ${days} 天暂无已结算的本地调用记录（每次回复结束后会自动记账）。`));
-        return;
-      }
-      const kpi = el('div', 'us-an-kpi');
-      const cell = (n, lbl) => { const c = el('div', 'us-an-cell'); c.append(el('b', '', n), el('span', '', lbl)); return c; };
-      kpi.append(
-        cell(String(a.totalRuns), '总调用'),
-        cell(fmtTokens(a.totalTokens), '总 Tokens'),
-        cell(fmtUsd(a.totalCostUsd), '累计估算花费'),
-        cell(String(a.scheduledRuns), '定时任务'),
-      );
-      content.append(kpi);
-      const cols = el('div', 'us-an-cols');
-      for (const blk of [renderBars('按引擎', a.byProvider), renderBars('按模型', a.byModel), renderBars('按项目', a.byProject)]) {
-        if (blk) cols.append(blk);
-      }
-      content.append(cols);
-    } catch (err) {
-      if (!alive || err.status === 401) return;
-      content.replaceChildren(el('p', 'sheet-muted', `统计暂不可用：${err.message}`));
-    }
-  };
-
-  load();
-  wrap._cleanup = () => { alive = false; };
-  return wrap;
 }

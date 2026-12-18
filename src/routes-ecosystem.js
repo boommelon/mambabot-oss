@@ -8,10 +8,10 @@ import {
 import { HttpError, readBody, sendJson } from './http.js';
 import { extensionAction } from './routes-extensions.js';
 
-export const ECOSYSTEM_PATH = /^\/api\/(devices|extensions|doctor|usage\/analytics|browser\/control)(\/|$)/;
+export const ECOSYSTEM_PATH = /^\/api\/(devices|extensions|doctor|usage\/(analytics|project)|browser\/control)(\/|$)/;
 
 export function createEcosystemRoutes({
-  cfg, devices, extensions, usageLedger, projects, runtimeList, notifications, machines, browser, uploads, clis = null,
+  cfg, devices, extensions, usageLedger, analyticsEngine = null, projects, runtimeList, notifications, machines, browser, uploads, clis = null,
 }) {
   async function api(req, res, url, method) {
     const path = url.pathname;
@@ -40,8 +40,23 @@ export function createEcosystemRoutes({
     }
 
     if (path === '/api/usage/analytics' && method === 'GET') {
-      const days = Number(url.searchParams.get('days')) || 30;
-      return sendJson(res, 200, { analytics: usageLedger.summarize({ days, projects }) });
+      const rawDays = url.searchParams.get('days');
+      const days = rawDays === 'all' || rawDays === '0' ? 0 : (Number(rawDays) || 30);
+      const scope = url.searchParams.get('scope') || 'all';
+      const tzOffset = url.searchParams.get('tzOffset');
+      const analytics = analyticsEngine
+        ? analyticsEngine.summarize({ days, scope, tzOffset })
+        : usageLedger.summarize({ days: days || 30, projects, tzOffset });
+      return sendJson(res, 200, { analytics });
+    }
+    if (path === '/api/usage/project' && method === 'GET') {
+      if (!analyticsEngine) throw new HttpError(404, '项目明细不可用');
+      const id = url.searchParams.get('id') || '_none';
+      const rawDays = url.searchParams.get('days');
+      const days = rawDays === 'all' || rawDays === '0' ? 0 : (Number(rawDays) || 30);
+      const scope = url.searchParams.get('scope') || 'human';
+      const tzOffset = url.searchParams.get('tzOffset');
+      return sendJson(res, 200, { project: analyticsEngine.projectDetail(id, { days, scope, tzOffset }) });
     }
 
     if (path.startsWith('/api/browser/control')) {

@@ -56,7 +56,7 @@ export const WIDGET_DEFS = [
   { id: 'tasks', label: '定时任务', short: '定时', icon: 'clock', category: 'workbench', displayKind: 'action', module: 'tasks', allowedSlots: ALL, slash: ['tasks'], keywords: ['日程', 'cron', 'schedule', 'tasks'] },
   { id: 'monitor', label: '设备监控', short: '监控', icon: 'monitor', category: 'workbench', displayKind: 'action', module: 'monitor', requires: 'monitor', allowedSlots: ALL, slash: ['monitor'], keywords: ['电脑', '设备', '在线', 'monitor'] },
   { id: 'notify', label: '通知中心', short: '通知', icon: 'bell', category: 'system', displayKind: 'action', allowedSlots: ALL, keywords: ['消息', '提醒', 'notify'] },
-  { id: 'usage', label: '额度与用量', short: '额度', icon: 'gauge', category: 'system', displayKind: 'action', allowedSlots: ALL, slash: ['usage'], keywords: ['配额', '余额', '用量', 'usage'] },
+  { id: 'usage', label: '额度与用量', short: '额度', icon: 'gauge', category: 'system', displayKind: 'action', allowedSlots: ALL, slash: ['usage', 'insights'], keywords: ['配额', '余额', '用量', '账本', '词云', '画像', '时段', '洞察', 'usage', 'insights'] },
   { id: 'settings', label: '系统设置', short: '设置', icon: 'settings', category: 'system', displayKind: 'action', allowedSlots: ALL, slash: ['settings', 'ui'], keywords: ['偏好', '布局', '配置', 'settings'] },
 ];
 

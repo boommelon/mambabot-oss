@@ -102,21 +102,6 @@
 .doc-dot.fail { background: var(--danger); }
 .doc-dot.info { background: var(--text-3); }
 
-/* --- Usage Attribution Analytics --- */
-.us-analytics { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.us-an-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.us-an-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 8px; }
-.us-an-cell { padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.us-an-cell b { font-size: 16px; }
-.us-an-cell span { font-size: 11.5px; color: var(--text-2); }
-.us-an-cols { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
-.us-an-group { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
-.us-an-row { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.us-an-top { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; min-width: 0; }
-.us-an-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.us-an-val { color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.us-an-bar { height: 5px; }
-
 /* --- BrowserOS Native Control Toolbar --- */
 .bp-toolbar { display: flex; flex-direction: column; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); min-width: 0; }
 .bp-toolbar[hidden] { display: none; }

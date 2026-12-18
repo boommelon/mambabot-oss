@@ -58,6 +58,7 @@ import { SECURITY_PATH, createSecurityRoutes } from './routes-security.js';
 import { DeviceRegistry } from './devices.js';
 import { ExtensionRegistry } from './extensions.js';
 import { UsageLedger } from './usage-analytics.js';
+import { UnifiedAnalyticsEngine } from './analytics-engine.js';
 import { Failover } from './failover.js';
 import { QuotaWatch } from './quota-watch.js';
 import { ECOSYSTEM_PATH, createEcosystemRoutes } from './routes-ecosystem.js';
@@ -197,6 +198,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
   taskMcp.extensions = extensions;
   const usageLedger = new UsageLedger(cfg.dataDir);
   await usageLedger.load();
+  const analyticsEngine = new UnifiedAnalyticsEngine({ store, usageLedger, projects, behavior: ui.behavior });
+  analyticsEngine.scheduleWarmup();
   taskMcp.todos = center.todos;
   taskMcp.planner = center.planner;
   taskMcp.ui = ui;
@@ -232,7 +235,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const runTools = new RunTools({ dataDir: cfg.dataDir, taskMcp, mediaMcp, browser });
 
   const failover = new Failover({ log, rt, catalog, runs, store, audit, notifications, scheduler, getPrefs: () => prefs, setPrefs });
-  wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, checkpoints, scheduler, runTools, hostFiles, uploads, provider: rt.provider, failover });
+  wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine, checkpoints, scheduler, runTools, hostFiles, uploads, provider: rt.provider, failover });
   const quota = await new QuotaWatch({ dataDir: cfg.dataDir, rt, notifications, log, patrol: cfg.autoCheckServices !== false }).load();
 
   const serverZone = serverTimeZone();
@@ -272,7 +275,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const gitRoutes = createGitRoutes({ projects, projectConfig, checkpoints, store, runs, cwdOf });
   const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log });
   const ecosystemRoutes = createEcosystemRoutes({
-    cfg, devices, extensions, usageLedger, projects, runtimeList: rt.runtimeList, notifications, machines, browser, uploads, clis,
+    cfg, devices, extensions, usageLedger, analyticsEngine, projects, runtimeList: rt.runtimeList, notifications, machines, browser, uploads, clis,
   });
 
   if (cfg.durableRuns) {
@@ -473,7 +476,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   return {
     server, secretPath, accountService: rt.accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
     remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory, versionService, notifications, clis,
-    pty, projectConfig, checkpoints, policy, audit, devices, extensions, usageLedger, failover, quota,
+    pty, projectConfig, checkpoints, policy, audit, devices, extensions, usageLedger, analyticsEngine, failover, quota,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
     },
@@ -484,6 +487,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       versionService.stop();
       clis.stop();
       quota.stop();
+      analyticsEngine.stop();
       events.closeAll();
       terminal.shutdown();
       pty.shutdown();

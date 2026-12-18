@@ -70,11 +70,11 @@ const TABS = [
       const id = h.defaultRuntime?.();
       const def = h.runtimes?.().find((r) => r.id === id);
       const g = getCachedUsageGlance(id);
-      return g ? `${def?.short || def?.name || '默认 AI'} ${g.label}` : '5 小时 / 每周额度、重置时间和花费';
+      return g ? `${def?.short || def?.name || '默认 AI'} ${g.label} · 历史账本与洞察` : '实时额度、归因账本、时段热力与画像';
     },
-    build: () => {
+    build: (_sec, _h, nav) => {
       trackEvent('usage_open', 'usage');
-      return [usagePane()];
+      return [usagePane(nav)];
     },
   },
   {
@@ -283,7 +283,19 @@ function wrapPane(nodes) {
   return pane;
 }
 
-const navApi = { openSub: (id) => pushSubpage(id) };
+const navApi = {
+  openSub: (id) => pushSubpage(id),
+  pushDetail: (frame) => {
+    if (!frame || !stack) return;
+    if (stack.top()?.id === frame.id) return;
+    stack.push({
+      id: frame.id,
+      title: frame.title,
+      backLabel: frame.backLabel || '返回',
+      render: () => wrapPane([frame.render()]),
+    });
+  },
+};
 
 function buildCategoryFrame(tabId, backLabel = '设置') {
   const tab = TABS.find((t) => t.id === tabId) || TABS[0];

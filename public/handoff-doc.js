@@ -102,6 +102,7 @@ export function buildEmptyHandoffNode(project) {
   const key = project?.id || 'default';
   const wrap = el('div', 'empty-handoff');
   wrap.hidden = true;
+  if (h.isAuthed && !h.isAuthed()) return wrap;
   const seq = ++emptySeq;
   fetchDocList(key).then((res) => {
     if (seq !== emptySeq || !wrap.isConnected) return;

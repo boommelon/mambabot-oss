@@ -25,7 +25,7 @@ function loadPlaywright() {
 const { chromium } = loadPlaywright();
 
 const OUT_DIR = process.env.E2E_OUT || path.join(os.tmpdir(), 'mambabot-e2e-audit');
-const CHROME = process.env.CHROME_BIN || '/usr/bin/google-chrome';
+const CHROME = process.env.CHROME_BIN || undefined;
 
 const LONG_NOTE_1 = '1. 将全部界面控件（上下文占比、一键压缩、权限模式、模型摘要、文件/终端/浏览器/旁路提问/Git/待办/每日/记忆/定时/监控/用量/设置等）抽象为声明式可插拔 Widget 注册表，可在顶栏、顶栏菜单、输入栏、+ 号菜单、隐藏态及 / 斜杠命令间自由移动与排序。\n2. 按设备能力分桌面端与手机端独立默认布局和覆盖，绝不靠写死 CSS 阻断定制。\n3. 升级实时 MCP 运行时布局操控工具与 30 步持久化撤销栈，让 AI 直接改运行时配置经 SSE 毫秒级同步生效（无需改源码重启），并支持设置页手动可视化移动排序。';
 const LONG_NOTE_2 = '核心方向（2026-12-11 所有者提出）：通过作品合集建立三大内容板块，以同一硬核受众内核统一调性，搭配自动化数据采集、分镜脚本与高清渲染管线持续复盘迭代，所有核心指标与脚本均沉淀在仓库中可回溯验证。';
@@ -156,16 +156,58 @@ async function seedAppData(ctx, cookie) {
   await api('POST', '/api/tasks', { name: '每日早间简报', prompt: '整理昨日未完成待办、服务器状态和今日优先事项。', cron: '0 9 * * *', enabled: true, target: 'new' });
   await api('POST', '/api/tasks', { name: '每周记忆蒸馏复盘', prompt: '检查共享记忆卡冲突与重复项并输出精简建议。', cron: '0 21 * * 0', enabled: false, target: 'same' });
 
-  // 6. Seed local usage ledger entries for analytics 7d/30d
-  const ledgerFile = path.join(ctx.dirs.dataDir, 'usage-ledger.jsonl');
+  // 6. Seed rich multi-day, multi-engine conversations + ledger + behavior events for Insights Center E2E!
   const now = Date.now();
-  const rows = [
-    { ts: new Date(now - 2 * 3600e3).toISOString(), provider: 'claude', model: 'claude-sonnet-4-6', project: 'mambabot', tokens: 74000, costUsd: 0.42 },
-    { ts: new Date(now - 5 * 3600e3).toISOString(), provider: 'codex', model: 'gpt-5.4', project: 'demo-app', tokens: 65600, costUsd: 0.28 },
-    { ts: new Date(now - 24 * 3600e3).toISOString(), provider: 'gemini', model: 'gemini-3.1-pro', project: 'mambabot', tokens: 185000, costUsd: 0.55 },
-    { ts: new Date(now - 12 * 86400e3).toISOString(), provider: 'claude', model: 'claude-opus-4-6', project: 'research', tokens: 120000, costUsd: 1.35 },
+  const seedInsightsConv = async ({ title, provider, model, projectId, hoursAgo, durSec, usage, codexUsage, prompt, tools = [], followup = null }) => {
+    const conv = await ctx.app.store.create({ provider });
+    conv.title = title;
+    if (projectId) conv.projectId = projectId;
+    const t0 = now - hoursAgo * 3600e3;
+    const t1 = t0 + durSec * 1000;
+    conv.createdAt = new Date(t0).toISOString();
+    conv.updatedAt = new Date(t1).toISOString();
+    const uId = `iu-${Math.random().toString(36).slice(2, 8)}`;
+    const aId = `ia-${Math.random().toString(36).slice(2, 8)}`;
+    const parts = tools.map((name) => ({ type: 'tool', name, state: 'done', summary: name }));
+    if (followup) parts.push({ type: 'followup', text: followup, createdAt: new Date(t0 + Math.round(durSec * 500)).toISOString() });
+    parts.push({ type: 'text', text: `已完成 ${title}` });
+    conv.messages.push(
+      { id: uId, parentId: null, role: 'user', createdAt: new Date(t0).toISOString(), parts: [{ type: 'text', text: prompt }] },
+      {
+        id: aId, parentId: uId, role: 'assistant', status: 'done', provider, modelUsed: model,
+        createdAt: new Date(t0 + 1000).toISOString(), finishedAt: new Date(t1).toISOString(),
+        ...(usage ? { usage } : {}),
+        ...(codexUsage ? { codexUsage } : {}),
+        parts,
+      },
+    );
+    conv.leafId = aId;
+    await ctx.app.store.saveNow(conv);
+    return conv;
+  };
+  const projA = (await api('POST', '/api/projects', { name: 'MambaBot 核心架构' })).json.project.id;
+  const projB = (await api('POST', '/api/projects', { name: 'Waymark 浏览器' })).json.project.id;
+  const insightSpecs = [
+    { title: '重构归因账本与可视化', provider: 'claude', model: 'claude-opus-5-5', projectId: projA, hoursAgo: 2, durSec: 210, usage: { costUsd: 1.85, inputTokens: 28000, outputTokens: 9200, cacheWriteTokens: 11000, cacheReadTokens: 420000 }, prompt: '重构 MambaBot 归因账本 词云 热力图 可视化', tools: ['Bash', 'Read', 'Edit'], followup: '加上 24 小时高频时段' },
+    { title: 'Waymark 并发出口调度', provider: 'codex', model: 'gpt-6.3-astra', projectId: projB, hoursAgo: 5, durSec: 180, codexUsage: { total: { inputTokens: 320000, cachedInputTokens: 290000, outputTokens: 6400 } }, prompt: '排查 Waymark 浏览器 并发代理 出口健康 词云 统计', tools: ['commandExecution', 'fileChange', 'webSearch'] },
+    { title: 'Antigravity 视觉验尸', provider: 'gemini', model: 'gemini-4-neon', projectId: projA, hoursAgo: 18, durSec: 340, usage: { costUsd: 0, inputTokens: 64000, outputTokens: 14500, cacheWriteTokens: 0, cacheReadTokens: 610000 }, prompt: '用 Playwright 跑 MambaBot 手机端 桌面端 视觉验尸 可视化', tools: ['Bash', 'Read', 'mcp__browseros-neo__screenshot'] },
+    { title: 'Waymark DOM 快照优化', provider: 'codex', model: 'gpt-6.3-astra', projectId: projB, hoursAgo: 28, durSec: 420, codexUsage: { total: { inputTokens: 480000, cachedInputTokens: 435000, outputTokens: 11200 } }, prompt: '优化 Waymark 浏览器 DOM 快照 内存 性能', tools: ['commandExecution', 'fileChange'] },
+    { title: 'MambaBot 词云停用词校准', provider: 'claude', model: 'claude-sonnet-4-6', projectId: projA, hoursAgo: 50, durSec: 150, usage: { costUsd: 0.62, inputTokens: 14000, outputTokens: 4100, cacheWriteTokens: 6000, cacheReadTokens: 190000 }, prompt: '校准 MambaBot 词云 中文分词 归因账本 性能', tools: ['Read', 'Edit', 'Bash'] },
+    { title: '短视频特征工程复盘', provider: 'gemini', model: 'gemini-4-carbon', projectId: null, hoursAgo: 76, durSec: 960, usage: { costUsd: 0, inputTokens: 92000, outputTokens: 19000, cacheWriteTokens: 0, cacheReadTokens: 890000 }, prompt: '复盘 短视频 特征工程 留存曲线 可视化', tools: ['Bash', 'WebSearch'] },
+    { title: '历史 14 天回归对比', provider: 'claude', model: 'claude-opus-5-5', projectId: projA, hoursAgo: 260, durSec: 600, usage: { costUsd: 2.4, inputTokens: 36000, outputTokens: 11000, cacheWriteTokens: 14000, cacheReadTokens: 540000 }, prompt: '对比 MambaBot 归因账本 历史 14 天 性能', tools: ['Bash', 'Read'] },
   ];
-  await fs.writeFile(ledgerFile, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+  for (const s of insightSpecs) await seedInsightsConv(s);
+  await api('POST', '/api/behavior', {
+    events: [
+      { type: 'session_start', meta: { device: 'desktop', pointer: 'fine', width: 1440 } },
+      { type: 'panel_open', target: 'files', meta: { device: 'desktop', pointer: 'fine', width: 1440 } },
+      { type: 'session_start', meta: { device: 'mobile', pointer: 'coarse', width: 390 } },
+      { type: 'session_start', meta: { device: 'mobile', pointer: 'coarse', width: 390 } },
+      { type: 'usage_open', target: 'usage', meta: { device: 'mobile', pointer: 'coarse', width: 390 } },
+      { type: 'model_switch', target: 'model', meta: { device: 'mobile', pointer: 'coarse', width: 390 } },
+    ],
+  });
+  ctx.app.analyticsEngine?.invalidateAll();
 
   // 7. Seed a workspace file for @mention & Files panel test
   await fs.writeFile(path.join(ctx.dirs.claudeCwd, 'README.md'), '# Test Workspace\n\nMambaBot v0.21 E2E audit workspace.\n');
@@ -199,7 +241,12 @@ async function checkInvariants(page, label, { expectCompactTodos = false } = {})
       }
       for (const body of dlg.querySelectorAll('.sheet-body')) {
         if (isVis(body) && body.scrollWidth > body.clientWidth + 3) {
-          errs.push(`dialog#${dlg.id} .sheet-body overflow: ${body.scrollWidth} > ${body.clientWidth}`);
+          const br = body.getBoundingClientRect();
+          const offenders = [...body.querySelectorAll('*')]
+            .filter((n) => isVis(n) && n.getBoundingClientRect().right > br.right + 3)
+            .slice(0, 5)
+            .map((n) => `${n.tagName.toLowerCase()}.${String(n.className || '').replace(/\s+/g, '.')}(r=${n.getBoundingClientRect().right.toFixed(0)}>${br.right.toFixed(0)})`);
+          errs.push(`dialog#${dlg.id} .sheet-body overflow: ${body.scrollWidth} > ${body.clientWidth} [${offenders.join(', ')}]`);
         }
       }
       // Header overlap check
@@ -447,25 +494,148 @@ async function runProfile(browser, ctx, seeded, profile) {
   await page.waitForFunction(() => !document.querySelector('#composer-slot [data-widget-id="context"]'), { timeout: 3000 });
   await checkInvariants(page, `${name}:after-undo-restore`);
 
-  // --- Journey 3: Usage Dashboard (Regression check for screenshot 11:12!) ---
+  // --- Journey 3: Usage & Insights Center (4 sub-tabs, SVG/Heatmap/WordCloud/Unit-Purity E2E!) ---
   await openDrawerIfMobile();
   await page.click('#account-btn');
   await page.waitForSelector('#settings-dialog[open]');
-  // 额度与用量 is Settings' first category: open it the way a phone user would.
   if (await page.locator('#settings-dialog .set-dir-row[data-tab="usage"]').count()) {
     await page.locator('#settings-dialog .set-dir-row[data-tab="usage"]').click();
   } else {
     await page.locator('#settings-nav [data-tab="usage"]').click();
   }
   await page.waitForSelector('#settings-dialog .us-pane .usage-switch button', { timeout: 4000 });
+  await page.waitForSelector('#settings-dialog .us-analytics .ua-bento .ua-kpi-tile', { timeout: 5000 });
   await page.waitForTimeout(200);
-  await checkInvariants(page, `${name}:usage-dashboard`);
-  // Test switching 7d -> 30d analytics seg highlight (fixes P1-6!)
+  await checkInvariants(page, `${name}:usage-overview-7d`);
+
+  // Helper to assert SVG / chart / word cloud / heatmap geometry invariants on the active sub-tab
+  const checkAnalyticsGeometry = async (tag) => {
+    const errs = await page.evaluate(({ isMobile }) => {
+      const out = [];
+      const root = document.querySelector('#settings-dialog .us-analytics');
+      if (!root) return ['missing .us-analytics'];
+      const body = document.querySelector('#settings-dialog #settings-body');
+      const paneRect = (body || root).getBoundingClientRect();
+      for (const card of root.querySelectorAll('.ua-card, .ua-bento, .ua-hm-grid, .ua-wc')) {
+        if (card.scrollWidth > card.clientWidth + 2) {
+          out.push(`overflow in .${card.className}: ${card.scrollWidth} > ${card.clientWidth}`);
+        }
+        const r = card.getBoundingClientRect();
+        if (r.right > paneRect.right + 4) out.push(`card exceeds pane right: ${r.right.toFixed(1)} > ${paneRect.right.toFixed(1)}`);
+      }
+      for (const kv of root.querySelectorAll('.ua-kpi-val')) {
+        const kr = kv.getBoundingClientRect();
+        if (kr.width < 12 || kr.height < 12) out.push(`squished KPI numeral "${kv.textContent.trim()}": ${kr.width.toFixed(1)}x${kr.height.toFixed(1)}`);
+      }
+      if (root.querySelectorAll('svg style').length > 0) out.push('CSP violation: <style> inside SVG');
+      for (const svg of root.querySelectorAll('svg.ua-svg')) {
+        const sr = svg.getBoundingClientRect();
+        if (sr.width < 32 || sr.height < 12) out.push(`collapsed SVG .${svg.getAttribute('class')}: ${sr.width.toFixed(1)}x${sr.height.toFixed(1)}`);
+        for (const el of svg.querySelectorAll('path, rect, circle, polyline, polygon')) {
+          for (const attr of ['d', 'points', 'width', 'height', 'x', 'y']) {
+            const v = el.getAttribute(attr);
+            if (v && v.includes('NaN')) out.push(`NaN in SVG ${el.tagName}[${attr}]`);
+          }
+        }
+      }
+      // Check monotonic attribution bars if present
+      for (const list of root.querySelectorAll('.ua-rank-list')) {
+        const widths = [...list.querySelectorAll('.ua-attr-fill')].map((f) => parseFloat(f.style.width) || 0);
+        for (let i = 1; i < widths.length; i += 1) {
+          if (widths[i] > widths[i - 1] + 1) out.push(`non-monotonic attribution bars: ${widths.join(',')}`);
+        }
+      }
+      // Check heatmap cell counts & tactile size if present
+      const hmCells = [...root.querySelectorAll('.ua-hm-cell')];
+      if (hmCells.length) {
+        const want = isMobile ? 56 : 168;
+        if (hmCells.length !== want) out.push(`heatmap cell count=${hmCells.length}, expected ${want}`);
+        for (const c of hmCells.slice(0, 12)) {
+          const r = c.getBoundingClientRect();
+          if (isMobile && (r.width < 20 || r.height < 20)) out.push(`mobile heatmap cell too small: ${r.width.toFixed(1)}x${r.height.toFixed(1)}`);
+        }
+      }
+      // Check word cloud zero bounding-box collision if present
+      const wcWords = [...root.querySelectorAll('.ua-wc-word')];
+      if (wcWords.length) {
+        const boxes = wcWords.map((w) => ({ t: w.textContent.trim(), r: w.getBoundingClientRect() }));
+        for (let i = 0; i < boxes.length; i += 1) {
+          if (boxes[i].r.height < 22) out.push(`squished word pill "${boxes[i].t}": h=${boxes[i].r.height.toFixed(1)}`);
+          for (let j = i + 1; j < boxes.length; j += 1) {
+            const a = boxes[i].r; const b = boxes[j].r;
+            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) {
+              out.push(`word cloud collision: "${boxes[i].t}" vs "${boxes[j].t}"`);
+            }
+          }
+        }
+      }
+      return out;
+    }, { isMobile });
+    assert.deepEqual(errs, [], `${name}:${tag} analytics geometry issues:\n  ${errs.join('\n  ')}`);
+  };
+
+  // Switch 7d -> 30d and verify aria-checked + chart mode toggle + overview screenshot
   const btn30 = page.locator('#settings-dialog .us-analytics .seg button', { hasText: '近 30 天' });
   await btn30.click();
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(200);
   assert.equal(await btn30.getAttribute('aria-checked'), 'true', `${name}: 30d button aria-checked not set`);
+  await checkAnalyticsGeometry('overview-30d');
+  await page.locator('#settings-dialog .us-analytics .ua-mini-seg button', { hasText: '面积' }).click();
+  await page.waitForTimeout(120);
+  await checkAnalyticsGeometry('overview-area');
+  await page.locator('#settings-dialog .us-analytics .ua-mini-seg button', { hasText: '柱状' }).click();
+  await page.waitForTimeout(120);
+  await page.locator('#settings-dialog .us-analytics').scrollIntoViewIfNeeded();
   await shot('04-usage-dashboard');
+
+  // Sub-tab 2: 归因账本 (test single-axis monotonicity across all metrics + L3 project drill!)
+  await page.locator('#settings-dialog .ua-tabs button', { hasText: '归因账本' }).click();
+  await page.waitForSelector('#settings-dialog .ua-donut-svg', { timeout: 3000 });
+  await page.waitForTimeout(150);
+  await checkInvariants(page, `${name}:usage-attribution-tokens`);
+  await checkAnalyticsGeometry('attribution-tokens');
+  await page.locator('#settings-dialog .ua-subbar .seg button', { hasText: 'API 折算' }).click();
+  await page.waitForTimeout(150);
+  await checkAnalyticsGeometry('attribution-cost-monotonic');
+  await page.locator('#settings-dialog .ua-subbar .seg button', { hasText: '净 Tokens' }).click();
+  await page.waitForTimeout(150);
+  await page.locator('#settings-dialog .us-analytics').scrollIntoViewIfNeeded();
+  await shot('04b-usage-attribution');
+
+  // Test L3 Project drill-in + return back preserves Attribution tab!
+  const firstProj = page.locator('#settings-dialog .ua-rank-row.is-clickable').first();
+  if (await firstProj.count()) {
+    await firstProj.click();
+    await page.waitForSelector('#settings-dialog .ua-proj-detail .ua-kpi-tile', { timeout: 3000 });
+    await checkInvariants(page, `${name}:usage-project-L3`);
+    await page.click('#settings-back');
+    await page.waitForSelector('#settings-dialog .ua-donut-svg', { timeout: 3000 });
+  }
+
+  // Sub-tab 3: 时段与时长 (24h diurnal curve + responsive 7x24/7x8 heatmap + duration histogram)
+  await page.locator('#settings-dialog .ua-tabs button', { hasText: '时段与时长' }).click();
+  await page.waitForSelector('#settings-dialog .ua-hm-grid .ua-hm-cell', { timeout: 3000 });
+  await page.waitForTimeout(150);
+  await checkInvariants(page, `${name}:usage-rhythm`);
+  await checkAnalyticsGeometry('rhythm');
+  await page.locator('#settings-dialog .ua-hm-cell').first().click();
+  await page.waitForTimeout(100);
+  await page.locator('#settings-dialog .us-analytics').scrollIntoViewIfNeeded();
+  await shot('04c-usage-rhythm');
+
+  // Sub-tab 4: 词云与画像 (word cloud zero collision + tap detail + tool lollipops + persona)
+  await page.locator('#settings-dialog .ua-tabs button', { hasText: '词云与画像' }).click();
+  await page.waitForSelector('#settings-dialog .ua-wc-word', { timeout: 3000 });
+  await page.waitForTimeout(150);
+  await checkInvariants(page, `${name}:usage-portrait`);
+  await checkAnalyticsGeometry('portrait');
+  const firstWord = page.locator('#settings-dialog .ua-wc-word').first();
+  await firstWord.click();
+  await page.waitForSelector('#settings-dialog .ua-wc-detail:not([hidden])', { timeout: 2000 });
+  assert.equal(await firstWord.getAttribute('aria-pressed'), 'true', `${name}: word cloud pill aria-pressed`);
+  await page.locator('#settings-dialog .us-analytics').scrollIntoViewIfNeeded();
+  await shot('04d-usage-portrait');
+
   await page.locator('#settings-dialog [data-close]').first().click();
   await page.waitForTimeout(150);
 
@@ -719,7 +889,17 @@ async function main() {
     geminiBin: process.execPath, geminiPrefixArgs: [FAKE_GEMINI],
   });
   ctx.dirs = dirs;
-  const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+  const browser = await chromium.launch({
+    ...(CHROME ? { executablePath: CHROME } : {}),
+    headless: true,
+    args: [
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--disable-extensions',
+      '--disable-background-networking',
+    ],
+  });
 
   try {
     const cookie = await login(ctx.port, ctx.password);

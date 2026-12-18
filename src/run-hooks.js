@@ -1,6 +1,7 @@
 import { conversationSummary } from './conversation-view.js';
 import { snapshotReplyImages } from './media.js';
 import { isSafeTaskTool } from './task-tool-policy.js';
+import { extractConvFacts } from './analytics-extract.js';
 
 // What happens around a reply and a scheduled task: the page hears about state changes, tool
 // approvals go through the owner's policy rules (or to the owner, with a notification), usage is
@@ -38,7 +39,7 @@ export function wireTaskNotices({ scheduler, browser, store, notifications }) {
 }
 
 /** Reply lifecycle hooks on the run manager. */
-export function wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, checkpoints, scheduler, runTools, hostFiles, uploads, provider, failover = null }) {
+export function wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine = null, checkpoints, scheduler, runTools, hostFiles, uploads, provider, failover = null }) {
   runs.beforeSave = (run) => snapshotReplyImages(run, { hostFiles, uploads, runs });
   runs.onRunEnd = (run) => runTools.revoke(run.id, run.conv.id);
   const emitConv = (run) => events.emit('conv', { action: 'state', conversation: conversationSummary(run.conv, runs) });
@@ -81,28 +82,53 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
       }).catch(() => {});
     }
   };
-  runs.onRunSettled = (run, status, error) => {
+  const recordSettledLedger = (run, finalStatus) => {
     const taskId = run.scheduledTaskId || run.msg?.scheduledTaskId || null;
-    const u = run.msg?.usage || {};
-    const cu = run.msg?.codexUsage || {};
     const reqInfo = run.msg?.requested || {};
+    const u = run.msg?.usage || {};
+    const extracted = run.conv && run.msg?.id
+      ? extractConvFacts(run.conv).runs.find((r) => r.msgId === run.msg.id)
+      : null;
+    const createdMs = Date.parse(run.msg?.createdAt || '');
+    const finishedMs = Date.parse(run.msg?.finishedAt || '');
+    const wallMs = extracted ? extracted.rawWallMs
+      : (Number.isFinite(createdMs) && Number.isFinite(finishedMs) && finishedMs > createdMs ? finishedMs - createdMs : (Number(u.durationMs) || 0));
     usageLedger.record({
-      convId: run.conv?.id || null, projectId: run.conv?.projectId || null,
-      provider: run.msg?.provider || reqInfo.provider || provider(), model: run.msg?.model || reqInfo.model || 'default',
-      status, scheduledTaskId: taskId,
-      inputTokens: u.inputTokens ?? cu.inputTokens ?? 0, outputTokens: u.outputTokens ?? cu.outputTokens ?? 0,
-      cacheReadTokens: u.cacheReadTokens ?? cu.cachedInputTokens ?? 0, costUsd: u.costUsd ?? 0, durationMs: u.durationMs ?? 0,
+      msgId: run.msg?.id || null,
+      sessionId: run.msg?.sessionId || run.msg?.codexThreadId || run.msg?.geminiSessionId || null,
+      convId: run.conv?.id || null,
+      projectId: run.msg?.projectId !== undefined ? (run.msg.projectId || null) : (run.conv?.projectId || null),
+      provider: extracted?.provider || run.msg?.provider || reqInfo.provider || provider(),
+      model: extracted?.model || run.msg?.modelUsed || run.msg?.model || reqInfo.model || 'default',
+      machine: run.msg?.machine || reqInfo.machine || null,
+      status: finalStatus,
+      scheduled: extracted ? extracted.scheduled : Boolean(taskId),
+      scheduledTaskId: taskId,
+      inputTokens: extracted ? extracted.input : (u.inputTokens ?? 0),
+      outputTokens: extracted ? extracted.output : (u.outputTokens ?? 0),
+      cacheWriteTokens: extracted ? extracted.cacheWrite : (u.cacheWriteTokens ?? 0),
+      cacheReadTokens: extracted ? extracted.cacheRead : (u.cacheReadTokens ?? 0),
+      costUsd: extracted ? extracted.costUsd : (u.costUsd ?? 0),
+      durationMs: extracted ? extracted.durationMs : wallMs,
+      wallMs,
+      isDelta: Boolean(extracted),
     }).catch(() => {});
+    if (run.conv?.id) analyticsEngine?.invalidateConv(run.conv.id);
+  };
+  runs.onRunSettled = (run, status, error) => {
     // A reply moving to the next runtime of the owner's chain (failover.js) leaves its outcome to the new one.
     const moving = failover?.take(run, status, error);
     if (moving) {
       runs.setStatus(run, 'switching');
       return moving.then((moved) => {
-        runs.setStatus(run, moved ? 'transferred' : status, moved ? null : error);
+        const finalStatus = moved ? 'transferred' : status;
+        runs.setStatus(run, finalStatus, moved ? null : error);
+        recordSettledLedger(run, finalStatus);
         emitConv(run);
         if (!moved) report(run, status, error);
       });
     }
+    recordSettledLedger(run, status);
     emitConv(run);
     report(run, status, error);
   };

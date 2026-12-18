@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-18 - v0.29.0: 用量与行为洞察中心重构（统一分析引擎、7×24 节律热力图、活跃时长、中英文词云与偏好画像）
+
+- **统一多月分析与归因引擎（`src/analytics-engine.js`, `src/analytics-extract.js`, `src/analytics-buckets.js`, `src/analytics-pricing.js`, `src/usage-analytics.js`, `src/run-hooks.js`, `src/routes-ecosystem.js`）**：
+  - 彻底修复旧版历史用量漏计（`usage-ledger.jsonl` 仅覆盖近期）、按 `usage.costUsd` 导致 Codex/Antigravity 费用误显示为 `0`、`branchOf` 对话分支重复累计祖先消息、以及定时任务与人工提问混算等数据准确性问题。
+  - 以 `ConversationStore` 全量历史为主数据源、叠加 `UsageLedger` 墓碑保留已删对话，引入树状祖先精确去重与双层缓存（每对话精简投影分批预热 + 30 秒查询缓存，数据变更即时失效）。
+  - 统一费用口径：区分支出实计（`measuredUsd`）与按官方目录估算（`estimatedUsd`），并区分人工发起（`human`）、定时任务（`scheduled`）与全部（`all`）三种视角；支持 `7d / 30d / 90d / 全部` 多周期及本地时区对齐（`tzOffset`）。
+- **活跃时长、7×24 节律与中英文词云画像引擎（`src/analytics-habits.js`, `src/analytics-text.js`）**：
+  - 按 15 分钟空闲切分会话并采用区间并集 + 跨本地午夜拆分算法计算真实活跃使用时长与单次会话分布，避免多对话并行或长等待重复膨胀。
+  - 新增 7×24（星期 × 小时）本地时区高频提问节律矩阵、桌面/手机双端使用占比（过滤手机侧栏被动开关干扰），以及基于 `Intl.Segmenter` 与自定义词典/停用词/噪声过滤的零依赖中英文词云（含例句回溯与词频分布）和可溯源证据驱动的用户习惯画像。
+- **多样化交互式可视化与多端自适应升级（`public/usage-analytics-ui.js`, `public/usage-charts.js`, `public/usage-insights-views.js`, `public/usage-svg.js`, `public/usage-analytics.css`, `public/usage.js`, `public/settings.js`, `public/palette.js`, `public/ui-customizer.js`, `public/sw.js`）**：
+  - 将「设置 › 额度与用量」下半区重构为 4 个可视化子页：**总览与趋势**（KPI 环比 + 柱状/面积趋势切换 + 多引擎环图）、**归因账本**（项目/引擎/模型单轴可展开归因明细，点击可下钻详情）、**时段与时长**（7×24 热力图、24 小时柱图、活跃时长分布与峰值时段）与**词云与画像**（交互式双语词云、词条点击下钻关联提问、工具/偏好条形图与证据卡）。
+  - 保留模块级持久化视图状态与 `AbortController` 防并发竞态，同步适配桌面宽屏与手机窄屏深浅双主题；顺带修复未登录状态下 `public/handoff-doc.js` 触发重复 401 请求的问题，并将 Service Worker 缓存版本更新至 `mambabot-shell-v0.29`。
+- **完整测试与四视口 E2E 回归（`test/v029-usage-analytics-insights.test.js`, `scripts/e2e-ui-audit.mjs`）**：新增 21 项分析引擎与接口单测/集成测，扩展四视口真实浏览器视觉与几何审计覆盖 4 个洞察子页及暗亮主题。
+
 ## 2026-12-18 - v0.28.0: 左侧栏项目对话折叠、一键 AI 写交接文档、工作空间 MCP、编码路径修复与浏览器空闲显示号回退
 
 - **左侧栏每个项目默认折叠最近 5 条对话（`public/sidebar-collapse.js`, `public/sidebar.js`, `src/ui-config.js`, `public/ui-customizer.js`）**（#30）：每个项目下按最近活跃时间默认只显示最近 5 个对话，其余折叠至底部「展开更多（还有 N 个）」按钮，支持收起并按项目持久化展开状态；置顶、运行中、待审批、当前正在看以及多选已勾选的对话始终显示不被折叠；可在「设置 › 外观与布局 › 引导退隐与显示细节」或经 `update_ui_config` 切换每项目默认显示数量（`3 / 5 / 10 / 全部`），桌面端与手机端实时同步生效。

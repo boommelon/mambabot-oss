@@ -6,7 +6,7 @@ import { icon } from './icons.js';
 import { el } from './dom.js';
 import { closeDialogStack } from './dialog-nav.js';
 import { whenInZone as when } from './tasks.js';
-import { analyticsBlock } from './ecosystem-ui.js';
+import { analyticsBlock, setPendingAnalyticsTab } from './usage-analytics-ui.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -33,6 +33,7 @@ function until(iso) {
 }
 
 let h = null;
+let quotaZone = null;
 let analyticsEl = null;
 let mounted = null; // the settings pane currently showing usage
 const state = {
@@ -251,7 +252,7 @@ async function loadUsage(force, targetRuntime = state.runtime) {
 }
 
 function renderUsage() {
-  const body = mounted;
+  const body = quotaZone;
   if (!body?.isConnected) return;
   const { data, error, loading, runtime } = state;
   const runtimes = h.runtimes();
@@ -384,11 +385,24 @@ function renderUsage() {
     else panel.append(el('p', 'sheet-muted', '当前 CLI 不支持查询重置卡，自动恢复时间不代表重置卡。'));
   }
   body.append(panel);
+}
 
-  // 4. Local 7d / 30d usage & cost attribution ledger
-  if (analyticsEl) body.append(analyticsEl);
+let wantRuntime = null;
 
-  // 5. The live context and spend of the open conversation live in /status.
+/** Opens Settings › 额度与用量, optionally on one service and/or analytics sub-tab. */
+export function openUsage(targetRuntime = null, { tab = null } = {}) {
+  wantRuntime = targetRuntime;
+  if (tab) setPendingAnalyticsTab(tab);
+  h?.openSettings?.('usage');
+}
+
+/** The usage pane Settings mounts as its first category. */
+export function usagePane(nav = null) {
+  const body = el('div', 'us-body us-pane');
+  mounted = body;
+  quotaZone = el('div', 'us-quota-zone');
+  analyticsEl?._cleanup?.();
+  analyticsEl = analyticsBlock(h, nav);
   const footBar = el('div', 'us-links');
   const statusBtn = el('button', 'link-btn', '当前对话的上下文与花费 (/status) →');
   statusBtn.type = 'button';
@@ -397,23 +411,7 @@ function renderUsage() {
     h.openStatus?.();
   });
   footBar.append(statusBtn);
-  body.append(footBar);
-}
-
-let wantRuntime = null;
-
-/** Opens Settings › 额度与用量, optionally on one service. */
-export function openUsage(targetRuntime = null) {
-  wantRuntime = targetRuntime;
-  h?.openSettings?.('usage');
-}
-
-/** The usage pane Settings mounts as its first category. */
-export function usagePane() {
-  const body = el('div', 'us-body us-pane');
-  mounted = body;
-  analyticsEl?._cleanup?.();
-  analyticsEl = analyticsBlock(h);
+  body.append(quotaZone, analyticsEl, footBar);
   const rt = wantRuntime || state.runtime || h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
   wantRuntime = null;
   const hit = state.cache.get(rt);
@@ -434,6 +432,7 @@ export function usagePane() {
     state.loading = false;
     analyticsEl?._cleanup?.();
     analyticsEl = null;
+    quotaZone = null;
     mounted = null;
   };
   return body;

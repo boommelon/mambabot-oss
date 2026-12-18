@@ -456,6 +456,7 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
       return n;
     },
     insights: behaviorSnapshot,
+    events: () => behaviorStore.events,
     acknowledge: async (args) => {
       const st = await behaviorStore.acknowledge(args);
       maybePushBehavior(true);

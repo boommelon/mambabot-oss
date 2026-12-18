@@ -48,7 +48,7 @@ test('a reply keeps running through a restart and continues where it was', async
     const done = await until(async () => { const m = await c.reply(id); return m.status === 'stopped' && m; }, 'the stop');
     assertCounting(done.parts[0].text, before);
     assert.equal(done.link, undefined);
-    assert.equal(JSON.parse(await readFile(join(dirs.dataDir, 'conversations', `${id}.json`), 'utf8')).live, undefined);
+    await until(async () => JSON.parse(await readFile(join(dirs.dataDir, 'conversations', `${id}.json`), 'utf8')).live === undefined, 'live cleared on disk');
   } finally {
     await ctx.app.close();
     await dirs.cleanup();

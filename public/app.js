@@ -2012,7 +2012,7 @@ const askAiPrompt = (text) => {
 const settingsHooks = {
   confirmAction: confirmDialog,
   currentProject, currentRuntime: () => runtimeInfo(currentRuntime()), projects: () => state.projects,
-  api, toast, getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog, askAi: askAiPrompt, openMemory,
+  api, toast, getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog, askAi: askAiPrompt, openMemory, openUsage,
   reloadModels: loadModels,
   openModelPop: () => { document.getElementById('settings-dialog')?.close(); openModelPop(); },
   runtimes: () => state.runtimes,
@@ -2025,6 +2025,8 @@ initUsage({
   api, toast, confirm: confirmDialog,
   runtimes: () => state.runtimes,
   defaultRuntime: () => state.defaultRuntime,
+  projects: () => state.projects,
+  openConversation: (cid) => openConversation(cid),
   openStatus, openSettings,
 });
 initSettings(settingsHooks);
@@ -2176,7 +2178,7 @@ initExtras({
 });
 initDownloads();
 initHandoffDoc({
-  api, toast, currentProject, openPath, openSettings, isLive, isSending: () => state.sending,
+  api, toast, isAuthed: () => authed, currentProject, openPath, openSettings, isLive, isSending: () => state.sending,
   currentConv: () => (state.conv?.id ? { id: state.conv.id, title: state.conv.title || '', hasMessages: visiblePath().length > 0 } : null),
   sendInCurrent: (prompt) => send({ overrideText: prompt }),
   startWithHandoff: (_relPath, prompt) => { newChat(currentProject()?.id || null); setComposer(prompt); ui.input.focus(); },
