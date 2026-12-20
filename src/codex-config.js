@@ -35,7 +35,18 @@ export function codexProcessConfig(cfg, servers = [], permissionMode = 'manual',
   const mcp = codexMcpConfig(servers, permissionMode, { plan });
   const env = sanitizeChildEnv(process.env, { CODEX_HOME: cfg.codexHome, NO_COLOR: '1', ...mcp.env });
   for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'OPENAI_BASE_URL']) delete env[key];
-  return { env, args: [...(cfg.codexPrefixArgs || []), '-c', 'cli_auth_credentials_store="file"',
+  const provider = [];
+  if (cfg.codexProvider) {
+    if (!/^[A-Za-z][\w-]{0,63}$/.test(cfg.codexProvider) || ['openai', 'ollama', 'lmstudio'].includes(cfg.codexProvider)
+      || !/^[a-zA-Z0-9][\w.:/-]{0,127}$/.test(cfg.codexProviderModel || '') || cfg.codexEmail) {
+      throw new Error('请配置独立的 Codex 服务商和模型，并取消 ChatGPT 邮箱绑定');
+    }
+    if (!process.env.AW_CODEX_PROVIDER_KEY) throw new Error('缺少 Codex 服务商凭据');
+    env.MAMBABOT_PROVIDER_KEY = process.env.AW_CODEX_PROVIDER_KEY;
+    provider.push('-c', 'model_provider=' + toml(cfg.codexProvider), '-c', 'model=' + toml(cfg.codexProviderModel),
+      '-c', 'model_providers.' + cfg.codexProvider + '.env_key="MAMBABOT_PROVIDER_KEY"');
+  }
+  return { env, args: [...(cfg.codexPrefixArgs || []), ...provider, '-c', 'cli_auth_credentials_store="file"',
     ...mcp.args, '-c', 'mcp_optional_startup_grace_ms=0', 'app-server', '--stdio'] };
 }
 

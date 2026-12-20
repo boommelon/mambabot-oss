@@ -2,6 +2,7 @@
 // Each section lazy-loads ONLY its own API when its Settings category is selected.
 import { icon } from './icons.js';
 import { openGeminiLogin } from './gemini-login.js';
+import { invalidateUsage } from './usage.js';
 import { el } from './dom.js';
 import { whenInZone as when } from './tasks.js';
 import { cliSettingsLink } from './cli-settings.js';
@@ -90,23 +91,25 @@ export function providersSection(section, h, nav = null) {
             const st = el('span', 'sheet-muted', p.availability.message);
             st.setAttribute('role', 'status');
             const label = p.name;
-            const check = linkBtn(`检查 ${label} 连接`, 'link-btn', async () => {
+            const caption = p.multi ? '检查默认账号' : `检查 ${label} 连接`;
+            const check = linkBtn(caption, 'link-btn', async () => {
               check.disabled = true;
               check.textContent = '检查中…';
               try {
-                const result = await h.api(`/api/providers/${p.id}/check`, { method: 'POST', body: { force: true } });
+                const result = await h.api(`/api/providers/${p.id}/check`, { method: 'POST', body: { force: true, account: p.account } });
                 h.toast?.(result.availability.message);
                 await h.reloadModels?.();
                 load();
               } catch (err) {
-                check.disabled = false; check.textContent = `检查 ${label} 连接`;
+                check.disabled = false; check.textContent = caption;
                 if (err.status !== 401) h.toast?.(err.message);
               }
             });
             const web = el('a', 'link-btn', p.webLabel || `打开 ${label} 网页`);
             web.href = p.webUrl; web.target = '_blank'; web.rel = 'noopener noreferrer';
             const acts = el('div', 'set-radio-acts');
-            acts.append(check, web);
+            acts.append(check);
+            if (p.webUrl) acts.append(web);
             if (cli) acts.append(cli);
             meta.append(st, acts);
             item.append(meta);
@@ -177,7 +180,7 @@ export function providersSection(section, h, nav = null) {
           const r = el('input');
           r.type = 'radio'; r.name = 'gemini-account'; r.value = a.id; r.checked = a.active;
           const text = el('span', 'perm-text');
-          const desc = [a.email, a.plan].filter(Boolean).join(' · ') || '已登录账号';
+          const desc = [a.email, a.plan].filter(Boolean).join(' · ') || '尚未读取账号';
           text.append(el('span', 'perm-label', a.name), el('span', 'perm-desc', desc));
           opt.append(r, text);
           r.addEventListener('change', async () => {
@@ -195,9 +198,42 @@ export function providersSection(section, h, nav = null) {
               if (cur) group.querySelector(`input[value="${CSS.escape(cur.id)}"]`).checked = true;
             }
           });
-          group.append(opt);
+          const item = el('div', 'set-radio-item');
+          item.append(opt);
+          if (a.availability) {
+            const meta = el('div', 'set-radio-meta');
+            const { message, checkedAt } = a.availability;
+            const status = el('span', 'sheet-muted', checkedAt ? `${message} · ${when(checkedAt)}` : message);
+            status.setAttribute('role', 'status');
+            const acts = el('div', 'set-radio-acts');
+            const check = linkBtn('检查连接', 'link-btn', async () => {
+              check.disabled = true;
+              check.textContent = '检查中…';
+              try {
+                await h.api('/api/providers/gemini/check', { method: 'POST', body: { force: true, account: a.id } });
+                await h.reloadModels?.();
+                await load();
+              } catch (err) {
+                check.disabled = false; check.textContent = '检查连接';
+                if (err.status !== 401) h.toast?.(err.message);
+              }
+            });
+            check.setAttribute('aria-label', `检查 ${a.name} 连接`);
+            acts.append(check);
+            if (login?.supported && a.canRenew) {
+              acts.append(linkBtn('重新登录', 'link-btn', () => openGeminiLogin({
+                api: h.api, target: a, reloadModels: async () => {
+                  invalidateUsage(a.id ? `gemini:${a.id}` : 'gemini');
+                  await h.reloadModels?.();
+                  await load();
+                },
+              })));
+            }
+            meta.append(status, acts);
+            item.append(meta);
+          }
+          group.append(item);
         }
-        if (accounts.length < 2) group.hidden = true;
         sec.append(group);
         if (login?.supported) {
           const add = el('button', 'btn btn-ghost', '＋ 添加 Antigravity 账号');
@@ -205,7 +241,7 @@ export function providersSection(section, h, nav = null) {
           add.addEventListener('click', () => openGeminiLogin({ api: h.api, reloadModels: async () => { await h.reloadModels?.(); load(); } }));
           sec.append(add);
         }
-        sec.append(el('p', 'sheet-muted', '仅显示已实际登录的 Google AI 账号。已有对话和定时任务保持各自原账号。'));
+        sec.append(el('p', 'sheet-muted', '检查连接会发送一次简短的模型请求。已有对话和定时任务保持各自原账号。'));
         frag.append(sec);
       }
     } catch { /* ignore */ }

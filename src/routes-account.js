@@ -256,19 +256,28 @@ export function createAccountRoutes({
     const remote = def.machine ? idOfRuntime(def) : null;
     const local = (id) => !remote && provider() === id;
     const claudeLabel = claudeAccountLabel(null);
-    const gemSvc = geminiService(null);
+    const google = activeGeminiAccount();
+    const gemSvc = geminiService(google?.id ?? null);
+    const checks = cfg.geminiBin ? visibleGeminiAccounts().map((a) => geminiService(a.id).availability) : [];
+    const unavailable = checks.filter((a) => !['ready', 'unknown'].includes(a.state)).length;
+    const unknown = checks.filter((a) => a.state === 'unknown').length;
+    const summary = [unavailable && `${unavailable} 个账号不可用`, unknown && `${unknown} 个未检查`].filter(Boolean).join('，');
+    const availability = checks.length > 1 ? {
+      state: unavailable ? (unavailable === checks.length ? 'error' : 'partial') : (unknown ? 'unknown' : 'ready'),
+      message: summary || `${checks.length} 个账号均已通过检查`,
+    } : gemSvc.availability;
     return sendJson(res, 200, {
       active: remote || provider(),
       providers: [
         { id: 'claude', name: 'Claude', email: claudeLabel, active: local('claude'), cli: clis?.forProvider('claude') || null },
         ...(cfg.geminiBin ? [{
           id: 'gemini', name: `${geminiBrand} · Google AI`, email: [gemSvc.email, gemSvc.plan].filter(Boolean).join(' · '),
-          active: local('gemini'), availability: gemSvc.availability, cli: clis?.forProvider('gemini') || null,
+          active: local('gemini'), availability, account: google?.id ?? '', multi: checks.length > 1, cli: clis?.forProvider('gemini') || null,
           webUrl: `https://gemini.google.com/app${gemSvc.email ? `?authuser=${encodeURIComponent(gemSvc.email)}` : ''}`, webLabel: '打开 Gemini 网页',
         }] : []),
         ...(cfg.codexBin ? [{
-          id: 'codex', name: 'Codex · ChatGPT', email: [codex.account?.email || cfg.codexEmail, codex.account?.plan].filter(Boolean).join(' · '),
-          active: local('codex'), availability: codex.availability, webUrl: 'https://chatgpt.com/', webLabel: '打开 ChatGPT',
+          id: 'codex', name: 'Codex · ' + (cfg.codexProvider || 'ChatGPT'), email: [codex.account?.email || cfg.codexEmail, codex.account?.plan].filter(Boolean).join(' · '),
+          active: local('codex'), availability: codex.availability, ...(!cfg.codexProvider && { webUrl: 'https://chatgpt.com/', webLabel: '打开 ChatGPT' }),
           cli: clis?.forProvider('codex') || null,
         }] : []),
         ...configured.filter(acpAdapter).map((id) => ({
@@ -284,11 +293,14 @@ export function createAccountRoutes({
   }
 
   async function checkProvider(req, res, id) {
-    const body = await readBody(req).catch(() => ({}));
+    const body = await readBody(req);
     const force = Boolean(body?.force);
     if (id === 'gemini') {
       if (!cfg.geminiBin) throw new HttpError(400, '尚未配置 Gemini');
-      return sendJson(res, 200, { availability: await geminiService(null).check({ force }) });
+      const target = body?.account === undefined ? activeGeminiAccount()
+        : typeof body.account === 'string' && geminiAccountById(body.account);
+      if (!target) throw new HttpError(400, '无效的 Google AI 账号');
+      return sendJson(res, 200, { account: target.id ?? '', availability: await geminiService(target.id).check({ force }) });
     }
     if (acpAdapter(id) && configured.includes(id)) {
       return sendJson(res, 200, { availability: await providerService(id).check() });

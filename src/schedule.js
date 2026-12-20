@@ -14,7 +14,7 @@ import { FAILOVER_TOOLS, FAILOVER_TOOL_NAMES } from './failover-tools.js';
 import { SNIPPET_TOOLS, SNIPPET_TOOL_NAMES, snippetToolCall } from './snippets.js';
 import { APP_VERSION } from './version.js';
 import { CLI_SETTINGS_TOOLS, CLI_SETTINGS_TOOL_NAMES, cliSettingsToolCall } from './cli-settings-mcp.js';
-import { PROJECT_TOOLS, PROJECT_TOOL_NAMES, projectToolCall } from './projects-mcp.js';
+import { projectToolsFor, PROJECT_TOOL_NAMES, projectToolCall } from './projects-mcp.js';
 import {
   DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC,
   MAX_STALL_TIMEOUT_SEC, MAX_TASK_TIMEOUT_SEC,
@@ -547,7 +547,7 @@ export class TaskMcp {
         ...(this.ui ? UI_TOOLS : []), ...(this.failover ? FAILOVER_TOOLS : []),
         ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? this.memory.mcpTools() : []), ...(this.snippets ? SNIPPET_TOOLS : []),
         ...(this.cliSettings ? CLI_SETTINGS_TOOLS : []),
-        ...(this.projects ? PROJECT_TOOLS : []),
+        ...projectToolsFor(this.projects, runId),
         ...(this.extensions?.skillTools?.(runId) || []),
       ] })];
       case 'tools/call':

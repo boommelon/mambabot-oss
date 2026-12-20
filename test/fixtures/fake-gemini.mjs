@@ -19,6 +19,10 @@ if (args[0] === 'login') {
 if (args[0] === 'usage') {
   const home = process.env.HOME || '';
   const link = join(home, '.gemini');
+  if (existsSync(join(link, 'fake-no-quota'))) {
+    process.stderr.write('oauth2: "invalid_grant" sensitive-diagnostic');
+    process.exit(1);
+  }
   const isLink = existsSync(link) && lstatSync(link).isSymbolicLink();
   process.stdout.write(`Checking Antigravity quota (symlink=${isLink})...\n`);
   process.stdout.write(`${JSON.stringify({
@@ -171,6 +175,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       });
       break;
     case 'session/new': {
+      if (geminiDir && existsSync(join(geminiDir, 'fake-no-quota'))) {
+        emit({ id: m.id, error: { code: -32603, message: 'oauth2: "invalid_grant" sensitive-diagnostic' } });
+        break;
+      }
       // What agy says without a login (over SSH it cannot use the desktop's).
       if (process.env.FAKE_AGY_LOGGED_OUT) { emit({ id: m.id, error: { code: -32000, message: 'Authentication required' } }); break; }
       const sessions = loadSessions();

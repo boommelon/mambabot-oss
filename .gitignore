@@ -36,5 +36,6 @@ test-results/
 *.png
 !public/**/*.png
 !docs/screenshots/*.png
+!docs/screenshots/release/*.png
 *.tmp
 .DS_Store

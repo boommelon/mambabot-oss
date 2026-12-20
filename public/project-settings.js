@@ -2,6 +2,7 @@
 // Cross-engine Custom Instructions (Claude / Codex / Antigravity), Pinned Reference Files,
 // and project-level default permissionMode / runtime.
 import { el } from './dom.js';
+import { remotePanel } from './remote-work.js';
 
 const $ = (id) => document.getElementById(id);
 const PERM_OPTS = [
@@ -98,4 +99,5 @@ function renderForm(body, project, cfg) {
   });
 
   body.replaceChildren(form);
+  if (project.remote) body.prepend(remotePanel(project, h));
 }

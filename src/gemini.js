@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { AcpClient } from './acp-client.js';
+import { geminiFailureKind } from './acp-errors.js';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import {
   VERIFICATION_ERROR, VERIFICATION_REQUIRED, buildGeminiEnv, detectGeminiFlavor, ensureShadowHome,
@@ -49,6 +50,8 @@ export class GeminiService {
     this.blocked = new Map(INITIAL_BLOCKED_VARIANTS.map((id) => [id, { at: Date.now() }]));
     this.usageData = { available: false, limits: [], extraUsage: { enabled: false, utilization: null }, resets: null };
     this.usageAt = 0;
+    this.usageAttemptedAt = 0;
+    this.usageFailed = false;
     this.usageProbing = null;
   }
 
@@ -103,7 +106,7 @@ export class GeminiService {
     if (this.flavor === 'gemini-cli' && this.dir) await ensureShadowHome(this.dir, '.gcli-home').catch(() => {});
     await this.readAccount();
     const saved = await readJson(this.statePath, null);
-    if (saved && ['ready', 'verification_required', 'error'].includes(saved.state)) {
+    if (saved && ['ready', 'verification_required', 'authentication_required', 'timeout', 'quota_exhausted', 'error'].includes(saved.state)) {
       this.availability = saved.state === 'verification_required' ? { ...saved, message: VERIFICATION_STATUS } : saved;
     }
   }
@@ -115,15 +118,19 @@ export class GeminiService {
   }
 
   noteFailure(err) {
-    if (VERIFICATION_REQUIRED.test(err.message)) return this.setAvailability('verification_required', VERIFICATION_STATUS);
+    const kind = geminiFailureKind(err.message) || err.kind;
+    if (kind === 'verification_required' || VERIFICATION_REQUIRED.test(err.message)) return this.setAvailability('verification_required', VERIFICATION_STATUS);
+    if (kind === 'timeout') return this.setAvailability('timeout', '连接超时，请检查网络后重试');
+    if (kind === 'quota_exhausted') return this.setAvailability('quota_exhausted', '当前额度已耗尽，请在额度恢复后重新检查');
+    if (!this.remote && kind === 'auth') return this.setAvailability('authentication_required', '授权失效，需重新登录。请前往设置 → AI 服务与记忆');
     if (!this.remote) return this.setAvailability('error', 'Antigravity 服务器连接未通过检查');
     // Over SSH `agy` keeps its login in a file of its own: the desktop's sign-in (Windows'
     // credential manager) is out of its reach there.
-    const login = err.kind === 'auth' || /authenticat|not logged in|log ?in|sign ?in|unauthori[sz]ed|credential|oauth/i.test(err.message);
+    const login = kind === 'auth' || /not logged in|authentication required/i.test(err.message);
     const where = this.cfg.remoteName ? `「${this.cfg.remoteName()}」上的 ` : '';
     return this.setAvailability(login ? 'authentication_required' : 'error', login
       ? `${where}Antigravity 还没有登录：桌面上的登录远程连接用不了，用 SSH 连上那台电脑运行一次 agy login --no-browser`
-      : `${where}Antigravity 暂不可用：${err.message}`);
+      : `${where}Antigravity 暂不可用，请检查远程连接`);
   }
 
   /** `probe`: with a fixed no-tool model call (always here; on another computer only when asked). */
@@ -151,6 +158,7 @@ export class GeminiService {
         const result = await client.request('session/prompt', { sessionId: client.session.sessionId,
           prompt: [{ type: 'text', text: 'Reply with exactly MAMBABOT_READY. Do not use tools.' }] }, 60000);
         if (VERIFICATION_REQUIRED.test(text)) throw new Error(VERIFICATION_ERROR);
+        if (geminiFailureKind(text)) throw Object.assign(new Error('检查失败'), { kind: geminiFailureKind(text) });
         if (result.stopReason !== 'end_turn' || text.trim() !== 'MAMBABOT_READY') throw new Error('Gemini 未返回连接检查结果');
         return await this.setAvailability('ready', '服务器连接检查通过');
       } catch (err) { return await this.noteFailure(err); }
@@ -191,27 +199,34 @@ export class GeminiService {
     if (!this.cfg.geminiBin || (!this.dir && !this.remote) || this.flavor === 'gemini-cli' || usesGeminiEnvAuth(this.cfg, this.flavor)) {
       return Promise.resolve(this.usageData);
     }
-    const age = this.usageAt ? Date.now() - this.usageAt : Infinity;
-    if (age < (force ? USAGE_FORCE_MIN_MS : USAGE_FRESH_MS)) return Promise.resolve(this.usageData);
     if (this.usageProbing) return this.usageProbing;
+    const age = Date.now() - (this.usageFailed ? this.usageAttemptedAt : this.usageAt);
+    if (age < (force ? USAGE_FORCE_MIN_MS : USAGE_FRESH_MS)) return Promise.resolve(this.usageData);
     this.usageProbing = (async () => {
+      this.usageAttemptedAt = Date.now();
       const shadow = this.remote ? null : await ensureShadowHome(this.dir);
       const env = shadow && buildGeminiEnv(this.cfg, { HOME: shadow.home, USERPROFILE: shadow.home, XDG_CONFIG_HOME: shadow.xdgConfig, XDG_CACHE_HOME: shadow.xdgCache });
       const args = [...(this.cfg.geminiPrefixArgs || []), 'usage', '--json'];
-      const stdout = await new Promise((resolveOut) => {
+      const { stdout, failure } = await new Promise((resolveOut) => {
         let child;
         try {
           child = this.remote ? this.cfg.geminiSpawn(this.cfg.geminiBin, args, { remoteCwd: '', stdio: ['pipe', 'pipe', 'pipe'] })
-            : spawn(this.cfg.geminiBin, args, { cwd: this.cfg.claudeCwd, env, stdio: ['ignore', 'pipe', 'ignore'] });
+            : spawn(this.cfg.geminiBin, args, { cwd: this.cfg.claudeCwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
           child.stdin?.end();
-          child.stderr?.resume();
         } catch {
-          resolveOut('');
+          resolveOut({ stdout: '' });
           return;
         }
         let out = '';
+        let diagnostic = '';
+        child.stderr?.on('data', (chunk) => { diagnostic = (diagnostic + chunk).slice(-8192); });
         let done = false;
-        const finish = () => { if (!done) { done = true; clearTimeout(timer); resolveOut(out); } };
+        const finish = (code) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolveOut({ stdout: code === 0 ? out : '', failure: geminiFailureKind(diagnostic + ' ' + out) });
+        };
         const timer = setTimeout(() => { child.kill('SIGKILL'); finish(); }, USAGE_TIMEOUT_MS);
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', (c) => { if (out.length < 262144) out += c; });
@@ -222,23 +237,33 @@ export class GeminiService {
       if (parsed.available) {
         this.usageData = parsed;
         this.usageAt = Date.now();
+        this.usageFailed = false;
+      } else {
+        this.usageFailed = true;
+        if (failure === 'auth' || failure === 'verification_required') await this.noteFailure({ kind: failure });
       }
       return this.usageData;
-    })().catch(() => this.usageData).finally(() => { this.usageProbing = null; });
+    })().catch(() => { this.usageFailed = true; return this.usageData; }).finally(() => { this.usageProbing = null; });
     return this.usageProbing;
   }
 
   async get({ force = false } = {}) {
     const jobs = [this.probeUsage({ force })];
-    if (force || !this.fetchedAt) jobs.unshift(this.refresh());
+    if (force || !this.fetchedAt) jobs.unshift(this.refresh().catch(async (err) => {
+      if (this.remote || this.flavor === 'gemini-cli') throw err;
+      if (err.kind === 'auth' || err.kind === 'verification_required') await this.noteFailure(err);
+      await this.readAccount();
+    }));
     else jobs.unshift(this.readAccount());
     await Promise.all(jobs);
     const cliLabel = this.flavor === 'gemini-cli' ? 'Gemini CLI' : 'Antigravity CLI';
     return {
       account: { email: this.email || null, plan: this.plan || null, provider: this.flavor === 'gemini-cli' ? 'Google · Gemini CLI' : 'Google · Antigravity' },
       version: `${cliLabel} ${this.version || ''}`.trim(),
-      usage: { ...this.usageData, plan: this.plan || this.usageData.plan || null },
-      fetchedAt: new Date().toISOString(),
+      usage: { ...this.usageData, plan: this.plan || this.usageData.plan || null,
+        attemptedAt: this.usageAttemptedAt ? new Date(this.usageAttemptedAt).toISOString() : null,
+        failed: this.usageFailed, stale: this.usageFailed && Boolean(this.usageAt) },
+      fetchedAt: this.usageAt ? new Date(this.usageAt).toISOString() : null,
     };
   }
 }

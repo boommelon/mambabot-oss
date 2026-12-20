@@ -51,7 +51,7 @@ export class GeminiRunner {
     work.catch((err) => {
       if (run.detached) return;
       if (err instanceof AcpError) run.msg.acpError = err.toJSON();
-      if (err.kind === 'auth' || (!this.adapter && VERIFICATION_REQUIRED.test(err.message))) {
+      if (err.kind === 'auth' || (!this.adapter && (err.kind === 'verification_required' || VERIFICATION_REQUIRED.test(err.message)))) {
         Promise.resolve(run.geminiService?.noteFailure(err)).catch(() => {});
       }
       if (!this.adapter && MODEL_NOT_FOUND.test(err.message) && run.attemptedModelId) run.geminiService?.noteModelNotFound(run.attemptedModelId);

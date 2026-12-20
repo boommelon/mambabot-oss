@@ -153,7 +153,8 @@ export class CodexService {
   constructor(cfg) {
     this.cfg = cfg; this.models = []; this.commandsList = []; this.collaborationModes = [];
     this.remote = Boolean(cfg.codexSpawn);
-    this.statePath = this.remote ? null : join(cfg.configDir, 'codex-state.json');
+    this.custom = !this.remote && cfg.codexProvider;
+    this.statePath = this.remote || this.custom ? null : join(cfg.configDir, 'codex-state.json');
     this.availability = { state: 'unknown', message: '尚未检查 Codex 连接', checkedAt: null };
   }
   commands() { return this.commandsList || []; }
@@ -168,29 +169,32 @@ export class CodexService {
     return this.availability;
   }
   noteFailure(error) {
+    if (this.custom) return this.setAvailability('error', 'Codex 服务商检查失败，请核对配置、模型和 API Key');
     if (AUTH_ERROR.test(error.message)) return this.setAvailability('authentication_required', 'Codex 登录已失效，请通过官方 ChatGPT 登录重新授权');
     return this.setAvailability('error', this.remote ? `Codex 暂不可用：${error.message}` : 'Codex 连接未通过检查');
   }
   async read(client) {
     const [account, models, usage, skills, collab] = await Promise.all([
-      client.request('account/read'),
-      client.request('model/list', { includeHidden: false }),
-      client.request('account/rateLimits/read').catch(() => null),
+      this.custom ? null : client.request('account/read'),
+      this.custom ? { data: [{ model: this.cfg.codexProviderModel }] } : client.request('model/list', { includeHidden: false }),
+      this.custom ? null : client.request('account/rateLimits/read').catch(() => null),
       client.request('skills/list', {}).catch(() => null),
       client.request('collaborationMode/list', {}).catch(() => null),
     ]);
-    if (account.account?.type !== 'chatgpt') throw new Error('Codex 需要登录指定的 ChatGPT 订阅账号');
-    if (!this.remote && this.cfg.codexEmail && account.account.email.toLowerCase() !== this.cfg.codexEmail.toLowerCase()) throw new Error('Codex 登录账号与配置的 ChatGPT 账号不一致');
+    if (!this.custom && account.account?.type !== 'chatgpt') throw new Error('Codex 需要登录指定的 ChatGPT 订阅账号');
+    if (!this.remote && this.cfg.codexEmail && account?.account?.email?.toLowerCase() !== this.cfg.codexEmail.toLowerCase()) throw new Error('Codex 登录账号与配置的 ChatGPT 账号不一致');
     this.models = codexModels(models.data);
     if (!this.models.length) throw new Error('Codex 没有返回可用模型');
     this.defaultModel = models.data.find((m) => m.isDefault)?.model || this.models[0].value;
     this.commandsList = codexCommands(skills);
     this.collaborationModes = Array.isArray(collab?.data) ? collab.data : [];
-    this.account = { email: account.account.email, plan: account.account.planType, provider: 'ChatGPT / Codex' };
+    this.account = this.custom ? { email: '', plan: this.defaultModel, provider: this.custom }
+      : { email: account.account.email, plan: account.account.planType, provider: 'ChatGPT / Codex' };
     this.usage = codexUsage(usage, this.account.email); this.fetchedAt = new Date().toISOString();
     this.version = client.info?.userAgent?.match(/^[^/\s]+\/(\d+\.\d+\.\d+[^\s]*)/)?.[1] || null;
   }
   async resetCredit(request) {
+    if (this.custom) return 'nothingToReset';
     if (this.resetting) return 'busy';
     this.resetting = true;
     let client;
@@ -226,14 +230,16 @@ export class CodexService {
     if (!force && Date.now() - Date.parse(this.availability.checkedAt || '') < 60000) return Promise.resolve(this.availability);
     this.checking = (async () => {
       let text = '';
-      const client = new CodexClient(this.cfg, { onNotification: (method, params) => { if (method === 'item/agentMessage/delta') text += params.delta; } });
+      let client;
       try {
+        client = new CodexClient(this.cfg, { onNotification: (method, params) => { if (method === 'item/agentMessage/delta') text += params.delta; } });
         await client.open(); await this.read(client);
-        await client.startThread({ model: this.defaultModel, cwd: this.cfg.claudeCwd, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true });
+        const checked = await client.startThread({ model: this.defaultModel, cwd: this.cfg.claudeCwd, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true });
+        if (this.custom && (checked.modelProvider !== this.custom || checked.model !== this.defaultModel)) throw new Error('服务商或模型不匹配');
         await client.turn([{ type: 'text', text: 'Reply with exactly MAMBABOT_READY. Do not use tools.' }], {}, 60000);
         if (text.trim() !== 'MAMBABOT_READY') throw new Error('Codex 未返回连接检查结果');
-        return await this.setAvailability('ready', 'Codex 服务器连接检查通过');
-      } catch (error) { return await this.noteFailure(error); } finally { await client.close(); }
+        return await this.setAvailability('ready', this.custom ? `Codex · ${this.custom} / ${this.defaultModel} 连接检查通过` : 'Codex 服务器连接检查通过');
+      } catch (error) { return await this.noteFailure(error); } finally { await client?.close(); }
     })().finally(() => { this.checking = null; });
     return this.checking;
   }
@@ -298,6 +304,7 @@ export class CodexRunner {
     const tierParam = run.serviceTier ? { serviceTier: run.serviceTier } : (priorTier ? { serviceTier: null } : {});
     const base = {
       model: opts.model, cwd: run.cwd, ...tierParam,
+      ...(!run.remote && manager.cfg.codexProvider ? { modelProvider: manager.cfg.codexProvider, model: manager.cfg.codexProviderModel } : {}),
       ...codexPermissions(opts.permissionMode, { noSandbox: run.remote?.os === 'windows' }),
       developerInstructions: `${manager.handoff(opts.permissionMode || 'manual', run.cwd, opts.project, 'codex', run.remote)}\n你是 Codex。需要向所有者提问时，直接在回复里提出，不调用结构化 request_user_input。`,
     };
@@ -317,6 +324,7 @@ export class CodexRunner {
     }
     const continued = Boolean(thread);
     if (!thread) thread = await call((p) => client.startThread(p), { ...base, ephemeral: false });
+    if (base.modelProvider && (thread.modelProvider !== base.modelProvider || thread.model !== base.model)) throw new Error('Codex 服务商或模型不匹配，未发送消息');
     run.msg.codexThreadId = client.threadId; run.msg.codexPersistent = true;
     run.conv.tips = { ...(run.conv.tips || {}), [`codex:${client.threadId}`]: run.msg.id };
     run.translator.noteModel(thread.model || opts.model);

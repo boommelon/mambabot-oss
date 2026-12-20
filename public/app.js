@@ -773,6 +773,7 @@ function renderKeepingPlace() {
 function updateChrome() {
   const conv = state.conv;
   ui.title.textContent = conv?.title || (conv && state.loading ? '加载中…' : '新对话');
+  if (conv?.codexCopy) ui.title.textContent = '独立副本 · ' + ui.title.textContent;
   document.title = conv?.title ? `${conv.title} · MambaBot` : 'MambaBot';
   const live = isLive();
   const uploading = state.attachments.some((a) => a.status === 'uploading');
@@ -1005,6 +1006,7 @@ function renderMessages() {
     box.append(more);
     earlierObserver.observe(more);
   }
+  if (state.conv?.codexCopy) box.append(el('p', 'sheet-muted', 'Codex 独立副本 · 新消息不会同步到桌面原会话'));
   let day = '';
   for (const msg of path.slice(start)) {
     if (dayKey(msg.createdAt) && dayKey(msg.createdAt) !== day) {
@@ -2042,7 +2044,8 @@ initCenter({
   runTodoWithAi: (todo) => { newChat(todo.projectId || null); setComposer(`请帮我完成这条待办（id: ${todo.id}）：\n${todo.text}${todo.note ? `\n补充说明：${todo.note}` : ''}`); send(); },
   currentProject, projects: () => state.projects,
 });
-initProjectSettings({ api, toast, findProject: (pid) => state.projects.find((p) => p.id === pid) || null });
+initProjectSettings({ api, toast, refreshList, findProject: (pid) => state.projects.find((p) => p.id === pid) || null,
+  openConversation: (id) => { if (narrow.matches) setDrawer(false); return openConversation(id); } });
 initGitPanel({
   api, toast, confirm: confirmDialog, currentConvId: () => state.conv?.id || null,
   currentProjectKey: () => currentProject()?.id || 'default',

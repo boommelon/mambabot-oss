@@ -32,7 +32,6 @@ async function onClose() {
   stopPoll();
   const active = ['starting', 'awaiting_code', 'verifying'].includes(view.phase);
   if (active) await ctx.api('/api/gemini-accounts/login', { method: 'POST', body: { action: 'cancel' } }).catch(() => {});
-  if (view.phase === 'done') await ctx.reloadModels?.();
   view = { phase: 'idle' };
 }
 
@@ -48,7 +47,7 @@ function render(error = '') {
   if (view.phase === 'starting' || view.phase === 'idle') {
     nodes.push(el('p', 'dialog-text', '正在生成 Google 登录链接…'));
   } else if (view.phase === 'awaiting_code') {
-    nodes.push(step(1, '打开 Google 登录，用要添加的账号登录并同意授权。'));
+    nodes.push(step(1, ctx.target ? `使用 ${ctx.target.email} 重新授权。登录其他邮箱不会更新原账号。` : '打开 Google 登录，用要添加的账号登录并同意授权。'));
     const open = el('a', 'btn btn-primary glogin-open', '打开 Google 登录');
     open.href = view.url;
     open.target = '_blank';
@@ -62,11 +61,13 @@ function render(error = '') {
     input.spellcheck = false;
     input.placeholder = '粘贴授权码（或整个回调网址）';
     input.setAttribute('aria-label', '授权码');
-    const submit = el('button', 'btn btn-primary', '完成添加');
+    const submit = el('button', 'btn btn-primary', ctx.target ? '确认授权' : '完成添加');
     submit.type = 'submit';
     form.append(input, submit);
     form.addEventListener('submit', (e) => { e.preventDefault(); sendCode(input.value); });
     nodes.push(form);
+  } else if (view.phase === 'committing') {
+    nodes.push(el('p', 'dialog-text', '正在更新账号并检查连接…'));
   } else if (view.phase === 'verifying') {
     nodes.push(el('p', 'dialog-text', '正在验证授权码…'));
   } else if (view.phase === 'done') {
@@ -94,19 +95,21 @@ async function poll() {
     if (login) view = login;
   } catch { /* keep polling */ }
   render();
-  if (view.phase === 'starting' || view.phase === 'verifying') pollTimer = setTimeout(poll, POLL_MS);
+  if (['starting', 'verifying', 'committing'].includes(view.phase)) pollTimer = setTimeout(poll, POLL_MS);
+  if (view.phase === 'done') await ctx.reloadModels?.();
 }
 
 async function start() {
   view = { phase: 'starting' };
   render();
   try {
-    view = (await ctx.api('/api/gemini-accounts/login', { method: 'POST', body: { action: 'start' } })).login;
+    const body = ctx.target ? { action: 'renew', account: ctx.target.id } : { action: 'start' };
+    view = (await ctx.api('/api/gemini-accounts/login', { method: 'POST', body })).login;
   } catch (err) {
     view = { phase: 'failed', message: err.message };
   }
   render();
-  if (view.phase === 'starting' || view.phase === 'verifying') poll(); // e.g. already running in another tab
+  if (['starting', 'verifying', 'committing'].includes(view.phase)) poll(); // e.g. already running in another tab
 }
 
 async function sendCode(code) {
@@ -125,6 +128,7 @@ async function sendCode(code) {
 export function openGeminiLogin(hooks) {
   ctx = hooks;
   ensureDialog();
+  dlg.querySelector('#glogin-title').textContent = hooks.target ? '重新登录 Antigravity' : '添加 Antigravity 账号';
   if (!dlg.open) dlg.showModal();
   start();
 }

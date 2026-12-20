@@ -60,6 +60,8 @@ export function loadConfig(overrides = {}) {
     codexPrefixArgs: [],
     codexHome: env.AW_CODEX_HOME || join(home, '.config/mambabot-codex'),
     codexEmail: env.AW_CODEX_EMAIL || '',
+    codexProvider: env.AW_CODEX_PROVIDER || '',
+    codexProviderModel: env.AW_CODEX_PROVIDER_MODEL || '',
     // AI CLIs (cli-updater.js): kept on their latest release so new models can be used; MambaBot's
     // own copies of Claude Code / Codex / Antigravity live here, one directory per version.
     cliRoot: env.AW_CLI_ROOT || join(home, '.local/opt/mambabot-cli'),

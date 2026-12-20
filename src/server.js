@@ -28,6 +28,7 @@ import { TerminalManager } from './terminal.js';
 import { HostFiles } from './hostfiles.js';
 import { RemoteImages } from './remote.js';
 import { MachineStore } from './machines.js';
+import { createRemoteWork } from './remote-work.js';
 import { Monitor } from './monitor.js';
 import { SideQuestions } from './sidequestion.js';
 import { AppEvents } from './events.js';
@@ -207,7 +208,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const snippets = await createSnippetRoutes({ cfg });
   const handoffDocs = await createHandoffDocRoutes({ cfg, projects });
   taskMcp.snippets = snippets.store;
+  const work = createRemoteWork({ projects, machines, hosts: rt.remoteHosts, store, uploads });
   taskMcp.projects = {
+    work,
     projects, machines, store, runs, defaultDir: cfg.claudeCwd,
     currentProjectIdOf: (runId) => [...runs.active.values()].find((r) => r.id === runId)?.conv?.projectId || null,
     onChange: (action, project) => {
@@ -384,6 +387,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path.startsWith('/api/tasks')) return panels.tasksApi(req, res, path, method, url.searchParams);
     const fop = path.match(/^\/api\/projects\/([^/]+)\/(fs|search)(?:\/([^/]+))?$/);
     if (fop && (ID_RE.test(fop[1]) || fop[1] === 'default')) return fileOps.handle(req, res, url, method, fop[1], fop[2], fop[3]);
+    const workspace = path.match(/^\/api\/projects\/([^/]+)\/remote-work$/);
+    if (workspace && method === 'POST' && ID_RE.test(workspace[1])) return sendJson(res, 200, await work.invoke(workspace[1], await readBody(req), true));
     const gop = path.match(/^\/api\/projects\/([^/]+)\/(config|git)(?:\/([^/]+))?$/);
     if (gop && (ID_RE.test(gop[1]) || gop[1] === 'default')) return gitRoutes.handleProject(req, res, url, method, gop[1], gop[2], gop[3]);
     if (path === '/api/projects' || path.startsWith('/api/projects/')) return panels.projectsApi(req, res, url, method);
@@ -481,6 +486,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
     },
     async close() {
+      work.close();
       scheduler.stop();
       monitor.stop();
       memory.stop();

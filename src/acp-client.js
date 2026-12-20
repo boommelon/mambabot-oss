@@ -1,6 +1,6 @@
 import { closeChildTree, eachLine } from './proc.js';
 import { APP_VERSION } from './version.js';
-import { AcpError } from './acp-errors.js';
+import { AcpError, geminiFailureKind } from './acp-errors.js';
 import { launchAcp, sessionOptions } from './acp-transport.js';
 
 const MAX_LINE = 16 * 1024 * 1024;
@@ -21,7 +21,15 @@ export class AcpClient {
     this._commandsWaiters = [];
     this.child = child || launchAcp(cfg, { cwd, dir: geminiDir || cfg.geminiDir, bypass, start, runId, adapter, remoteSpawn });
     this.child.stdin.on('error', () => this.fail());
-    this.child.stderr.resume();
+    if (this.adapter) this.child.stderr.resume();
+    else {
+      let tail = '';
+      this.child.stderr.on('data', (chunk) => {
+        const s = tail + chunk.toString();
+        this.stderrKind = geminiFailureKind(s) || this.stderrKind;
+        tail = s.slice(-64);
+      });
+    }
     this.child.on('error', () => this.fail());
     this.child.on('close', () => { this.exited = true; this.fail(); });
     eachLine(this.child.stdout, (line, bytes) => { if (onBytes(bytes)) this.onLine(line); }, {
@@ -163,7 +171,7 @@ export class AcpClient {
     return this.rejoinWithId(state).promise;
   }
 
-  fail(kind = 'disconnected') {
+  fail(kind = this.stderrKind || 'disconnected') {
     this.failure ||= new AcpError('request', { kind });
     for (const resolve of this._commandsWaiters.splice(0)) resolve(this.availableCommands);
     for (const p of this.pending.values()) {
