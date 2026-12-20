@@ -21,6 +21,12 @@ if (process.argv.includes('login')) {
   const expectedState = process.env.FAKE_CODEX_LOGIN_STATE || `st-${process.pid}-${Date.now()}`;
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
+    // Codex 0.179 writes auth.json, redirects, then waits for the success page before exiting.
+    if (req.url === '/success' && existsSync(join(home, 'auth.json'))) {
+      res.writeHead(200); res.end('ok');
+      server.close(() => process.exit(0));
+      return;
+    }
     if (u.pathname !== '/auth/callback') { res.writeHead(404); res.end('not found'); return; }
     const code = u.searchParams.get('code') || '';
     const state = u.searchParams.get('state') || '';
@@ -36,6 +42,11 @@ if (process.argv.includes('login')) {
       workspaceName: process.env.FAKE_CODEX_LOGIN_WORKSPACE || 'TeamNew',
     });
     writeFileSync(join(home, 'auth.json'), JSON.stringify(rec));
+    if (code.startsWith('redirect-')) {
+      const location = `http://127.0.0.1:${server.address().port}/success?example=ignored`;
+      res.writeHead(302, { Location: location }); res.end();
+      return;
+    }
     res.writeHead(200); res.end('ok');
     process.stdout.write('Successfully logged in\n');
     server.close(() => process.exit(0));

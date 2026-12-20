@@ -142,20 +142,32 @@ export function buildCodexCallbackQuery(rawInput, expectedState, port = 1455) {
   return out.toString();
 }
 
-function replayLoopbackCallback(port, query) {
+function requestLoopback(port, path) {
   return new Promise((resolveReq, rejectReq) => {
     const req = http.get({
       host: '127.0.0.1', agent: false,
       port,
-      path: `/auth/callback?${query}`,
+      path,
       timeout: CALLBACK_TIMEOUT_MS,
     }, (res) => {
       res.resume();
-      res.on('end', () => resolveReq(res.statusCode || 0));
+      res.on('error', rejectReq);
+      res.on('end', () => resolveReq({ status: res.statusCode || 0, location: res.headers.location }));
     });
     req.on('timeout', () => { req.destroy(new Error('回调超时，请重新开始')); });
     req.on('error', rejectReq);
   });
+}
+
+async function replayLoopbackCallback(port, query) {
+  const { status, location } = await requestLoopback(port, `/auth/callback?${query}`);
+  // Codex can redirect to a hosted page and exit, or wait for a local /success
+  // request before exiting. Never forward the Location URL or its query.
+  if (status !== 302 || !location) return status;
+  const origin = `http://127.0.0.1:${port}`;
+  const target = URL.parse(location, origin);
+  if (target?.origin !== origin || target.pathname !== '/success' || target.username || target.password) return status;
+  return (await requestLoopback(port, '/success')).status;
 }
 
 /** A re-login never adopts a new profile; rechecks workspace identity at commit boundary. */

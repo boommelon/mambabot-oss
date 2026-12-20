@@ -190,7 +190,7 @@ test('in-app Codex OAuth callback login adds multiple Team spaces for the same e
     const st1 = await startLogin();
     // Wrong state is rejected immediately with 400.
     assert.equal((await api('POST', '/api/codex-accounts/login', { action: 'callback', url: st1('ok').replace(/state=.*/, 'state=wrong') })).status, 400);
-    await api('POST', '/api/codex-accounts/login', { action: 'callback', url: st1('ok1') });
+    await api('POST', '/api/codex-accounts/login', { action: 'callback', url: st1('redirect-ok1') });
     await until(async () => (await loginState()).phase === 'done', 'TeamAlpha added');
     assert.equal((await loginState()).workspaceName, 'TeamAlpha');
 
@@ -235,7 +235,7 @@ test('in-app Codex OAuth callback login adds multiple Team spaces for the same e
     process.env.FAKE_CODEX_LOGIN_ACCOUNT_ID = 'acct-team-1';
     process.env.FAKE_CODEX_LOGIN_WORKSPACE = 'TeamAlpha';
     const stRight = await startLogin('renew', alpha.id);
-    await api('POST', '/api/codex-accounts/login', { action: 'callback', url: stRight('r2') });
+    await api('POST', '/api/codex-accounts/login', { action: 'callback', url: stRight('redirect-r2') });
     await until(async () => (await loginState()).phase === 'done', 'matching renew succeeded');
     assert.notEqual(await readFile(alphaFile, 'utf8'), before);
     assert.equal((await api('GET', '/api/codex-accounts')).json.accounts.find((a) => a.id === alpha.id).availability.state, 'ready');
