@@ -39,6 +39,11 @@
 
 /* --- Project Settings --- */
 .pc-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pc-remote { margin-bottom: 14px; overflow-wrap: anywhere; }
+.pc-remote .btn { white-space: normal; text-align: left; min-height: 40px; height: auto; max-width: 100%; }
+.pc-remote pre { margin: 0; padding: 10px; max-height: 230px; overflow: auto; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.pc-remote .pc-form:empty { display: none; }
+.pc-remote-nav { display: flex; flex-wrap: wrap; gap: 6px; }
 .pc-textarea { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; resize: vertical; }
 .pc-form select { height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; }
 

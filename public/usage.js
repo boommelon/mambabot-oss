@@ -59,6 +59,12 @@ export function onUsageCacheChange(fn) {
   return () => listeners.delete(fn);
 }
 
+export function invalidateUsage(runtime) {
+  state.reads.set(runtime, (state.reads.get(runtime) || 0) + 1);
+  state.cache.delete(runtime);
+  if (state.data?.runtime === runtime) state.data = null;
+}
+
 const GLANCE_TTL_MS = 5 * 60 * 1000;
 let prefetching = null;
 
@@ -88,6 +94,7 @@ export function prefetchGlances(ids) {
 /** A short cached reading of a runtime's plan usage (sidebar footer, model picker). */
 export function getCachedUsageGlance(rtId) {
   const cached = state.cache.get(rtId)?.data;
+  if (cached?.usage?.failed) return null;
   const limits = cached?.usage?.limits || [];
   if (!limits.length) return null;
   const highest = [...limits].filter((l) => typeof l.percent === 'number').sort((a, b) => b.percent - a.percent)[0];
@@ -112,6 +119,7 @@ function pillShortName(r) {
 function pillDotLevel(r) {
   if (!r.available) return 'out';
   const cached = state.cache.get(r.id)?.data;
+  if (cached?.usage?.failed) return 'unknown';
   const limits = cached?.usage?.limits || [];
   if (limits.some((l) => l.exhausted || (l.percent ?? 0) >= 95)) return 'out';
   if (limits.some((l) => (l.percent ?? 0) >= 75 || l.severity === 'warning' || l.severity === 'critical')) return 'warn';
@@ -291,6 +299,8 @@ function renderUsage() {
       tabs[next].click();
     });
     body.append(bar);
+    const current = bar.querySelector('[aria-selected="true"]');
+    if (current) bar.scrollLeft = current.offsetLeft - bar.offsetLeft - (bar.clientWidth - current.offsetWidth) / 2;
   }
 
   // 2. Identity + CLI + Refresh strip (fixes 2200px Gestalt proximity break!)
@@ -327,9 +337,15 @@ function renderUsage() {
   // 3. Quota cards grid
   const panel = el('div', 'us-panel');
   panel.setAttribute('aria-busy', String(loading));
+  if (data?.usage?.failed) {
+    const note = data.usage.stale ? '额度读取失败，以下是上次成功读取的旧数据。' : '额度读取失败，暂无数据。';
+    panel.append(el('p', 'sheet-error', `${note}最近尝试：${when(data.usage.attemptedAt)}`));
+  }
   if (error) panel.append(el('p', 'sheet-error', `读取失败：${error}`));
   else if (!data) panel.append(el('p', 'sheet-muted us-loading', '正在读取实时配额…'));
-  else if (!data.usage?.available) panel.append(el('p', 'sheet-muted', '当前服务暂未返回配额明细。'));
+  else if (!data.usage?.available) {
+    if (!data.usage?.failed) panel.append(el('p', 'sheet-muted', '当前服务暂未返回配额明细。'));
+  }
   else {
     const limits = data.usage.limits || [];
     const grid = el('div', 'us-grid');

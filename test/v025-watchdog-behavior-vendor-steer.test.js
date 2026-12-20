@@ -8,7 +8,10 @@ import { RunWatchdog, DEFAULT_TASK_TIMEOUT_SEC, DEFAULT_STALL_TIMEOUT_SEC, forma
 import { failoverCause } from '../src/failover.js';
 import { BehaviorStore } from '../src/behavior.js';
 import { defaultUiConfig } from '../src/ui-config.js';
-import { makeDirs, startApp, login, request, readEvents, textOf, finalStatus } from './helpers.js';
+import { makeDirs, startApp, login, request, readEvents, textOf, finalStatus, until } from './helpers.js';
+
+const waitForSlowTool = (ctx, id) => until(() =>
+  ctx.app.runs.active.get(id)?.msg.parts.some(p => p.type === 'tool' && p.state === 'running'), 'steer fixture is running');
 
 const FAKE_CODEX = fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url));
 const FAKE_GEMINI = fileURLToPath(new URL('./fixtures/fake-gemini.mjs', import.meta.url));
@@ -131,6 +134,7 @@ test('Pillar 1: tasks saved before the stall watchdog drop the old 600 s default
 
 test('Pillar 2: Time-and-behavior drift engine handles recency decay, dual-surface Layout v2 ops, quick-dismiss ratio gate, conflict resolution, and veteran re-wake', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mb-bh-v025-'));
+  const store = new BehaviorStore(dir);
   try {
     const uiConfig = defaultUiConfig('standard');
     const now = Date.now();
@@ -155,7 +159,6 @@ test('Pillar 2: Time-and-behavior drift engine handles recency decay, dual-surfa
     }
     await fs.writeFile(path.join(dir, 'behavior.jsonl'), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
 
-    const store = new BehaviorStore(dir);
     await store.load();
     const ins = store.insights({ uiConfig, serverFeatures: { browser: true, planner: true, monitor: true } });
 
@@ -186,6 +189,7 @@ test('Pillar 2: Time-and-behavior drift engine handles recency decay, dual-surfa
     assert.ok(afterReset.suggestions.some((s) => s.id === 'promote_desktop_topbar_usage'), 'UI reset should re-enable one-off dismissed suggestions');
     assert.ok(!afterReset.suggestions.some((s) => s.id === touchUsage.id), 'explicitly undo-reverted suggestion stays backed off');
   } finally {
+    await store.writeChain;
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
@@ -194,6 +198,7 @@ test('Pillars 3 & 4: Dynamic Fast mode (Claude/Codex/ACP), unified /api/commands
   const dirs = await makeDirs();
   const ctx = await startApp(dirs, {
     codexBin: process.execPath,
+    codexHome: dirs.configDir,
     codexPrefixArgs: [FAKE_CODEX, '--enable-steer'],
     geminiBin: process.execPath,
     geminiPrefixArgs: [FAKE_GEMINI, '--enable-steer', '--with-tier'],
@@ -265,7 +270,7 @@ test('Pillars 3 & 4: Dynamic Fast mode (Claude/Codex/ACP), unified /api/commands
     });
     assert.equal(codexSteerTurn.status, 201, codexSteerTurn.text);
     const codexStream = readEvents(ctx.port, `/api/conversations/${codexConv}/events?run=${codexSteerTurn.json.run.id}&after=0`, cookie);
-    await new Promise((r) => setTimeout(r, 120));
+    await waitForSlowTool(ctx, codexConv);
     const codexFu = await api('POST', `/api/conversations/${codexConv}/followups`, { text: '顺便把日志也查一下' });
     assert.equal(codexFu.status, 201, codexFu.text);
     assert.equal(codexFu.json.followup.injected, true, 'Codex followup should be live-steered immediately');
@@ -291,7 +296,7 @@ test('Pillars 3 & 4: Dynamic Fast mode (Claude/Codex/ACP), unified /api/commands
     });
     assert.equal(agySteerTurn.status, 201, agySteerTurn.text);
     const agyStream = readEvents(ctx.port, `/api/conversations/${agyConv}/events?run=${agySteerTurn.json.run.id}&after=0`, cookie);
-    await new Promise((r) => setTimeout(r, 150));
+    await waitForSlowTool(ctx, agyConv);
     const agyFu = await api('POST', `/api/conversations/${agyConv}/followups`, { text: '补充约束A' });
     assert.equal(agyFu.status, 201, agyFu.text);
     assert.equal(agyFu.json.followup.injected, true, 'Antigravity >=1.5.30 followup should be steered concurrently');
@@ -323,7 +328,7 @@ test('Pillar 4: Antigravity concurrent prompt rejection falls back cleanly to se
     const t1 = await api('POST', `/api/conversations/${conv}/messages`, { text: 'steer-slow' });
     assert.equal(t1.status, 201, t1.text);
     const stream = readEvents(ctx.port, `/api/conversations/${conv}/events?run=${t1.json.run.id}&after=0`, cookie);
-    await new Promise((r) => setTimeout(r, 150));
+    await waitForSlowTool(ctx, conv);
     const fu = await api('POST', `/api/conversations/${conv}/followups`, { text: 'fallback-next' });
     assert.equal(fu.status, 201, fu.text);
     const evs = await stream;

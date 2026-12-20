@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { GeminiService } from '../src/gemini.js';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeJsonAtomic } from '../src/fsutil.js';
@@ -17,6 +18,106 @@ async function boot() {
   await token(primary, 'main@example.test');
   return { dirs, primary, profiles };
 }
+
+test('per-account checks, summary, picker and explicit renewal preserve identity', async () => {
+  const { dirs, primary } = await boot();
+  const secondary = join(dirs.root, 'secondary');
+  const file = join(secondary, 'antigravity-cli', 'antigravity-oauth-token');
+  await token(secondary, 'added@example.test');
+  const before = await readFile(file, 'utf8');
+  const ctx = await startApp(dirs, { geminiBin: process.execPath, geminiPrefixArgs: [fixture], geminiDir: primary,
+    geminiAccounts: [{ dir: secondary, id: 'B', name: 'Secondary' }] });
+  const prev = process.env.FAKE_AGY_LOGIN_EMAIL;
+  try {
+    const cookie = await login(ctx.port, ctx.password);
+    const api = (path, body, method = body ? 'POST' : 'GET') => request(ctx.port, method, '/api/' + path, { body, cookie });
+    const list = async () => (await api('gemini-accounts')).json;
+    const check = (account) => api('providers/gemini/check', { account, force: true });
+    assert.equal((await check('not-a-profile')).status, 400);
+    await api('prefs', { geminiAccount: 'B' }, 'PUT');
+    for (const [bad, id, healthy] of [[primary, '', 'B'], [secondary, 'B', '']]) {
+      const marker = join(bad, 'fake-no-quota');
+      await writeFile(marker, '1');
+      const ready = (await check(healthy)).json.availability;
+      assert.equal(ready.state, 'ready');
+      const failure = await check(id);
+      assert.equal(failure.json.availability.state, 'authentication_required');
+      assert.doesNotMatch(failure.text, /sensitive-diagnostic/);
+      const accounts = (await list()).accounts;
+      assert.deepEqual(accounts.find((a) => a.id === healthy).availability, ready);
+      assert.deepEqual(accounts.find((a) => a.id === id).availability, failure.json.availability);
+      const provider = (await api('providers')).json.providers.find((p) => p.id === 'gemini');
+      assert.equal(provider.availability.state, 'partial');
+      assert.equal(provider.account, 'B');
+      const item = (await api('models')).json.runtimes.find((r) => r.id === (id ? 'gemini:B' : 'gemini'));
+      assert.equal(item.available, false);
+      assert.equal(item.message, failure.json.availability.message);
+      await unlink(marker);
+    }
+    const renew = async (email, cancel = false) => {
+      process.env.FAKE_AGY_LOGIN_EMAIL = email;
+      const endpoint = 'gemini-accounts/login';
+      assert.equal((await api(endpoint, { action: 'renew', account: 'B' })).status, 200);
+      await until(async () => (await list()).login.phase === 'awaiting_code', 'renewal URL');
+      assert.equal((await api(endpoint, { action: 'renew', account: '' })).status, 400);
+      if (cancel) return api(endpoint, { action: 'cancel' });
+      await api(endpoint, { action: 'code', code: 'good-code' });
+      await until(async () => ['done', 'failed'].includes((await list()).login.phase), 'renewal complete');
+      return (await list()).login.phase;
+    };
+    await renew('added@example.test', true);
+    assert.equal(await readFile(file, 'utf8'), before);
+    assert.equal(await renew('another@example.test'), 'failed');
+    assert.equal(await readFile(file, 'utf8'), before);
+    assert.equal(await renew('added@example.test'), 'done');
+    assert.notEqual(await readFile(file, 'utf8'), before);
+    const { accounts } = await list();
+    assert.equal(accounts.length, 2);
+    assert.equal(accounts.find((a) => a.active).id, 'B');
+    assert.equal(accounts.find((a) => a.active).availability.state, 'ready');
+    assert.equal((await api('account?runtime=gemini:B')).json.usage.available, true);
+  } finally {
+    if (prev === undefined) delete process.env.FAKE_AGY_LOGIN_EMAIL; else process.env.FAKE_AGY_LOGIN_EMAIL = prev;
+    await ctx.app.close();
+    await dirs.cleanup();
+  }
+});
+
+test('failed quota probes preserve success time, support cold failure and recover without exposing diagnostics', async () => {
+  const { dirs, primary } = await boot();
+  const svc = new GeminiService({ ...dirs, geminiBin: process.execPath, geminiPrefixArgs: [fixture], geminiDir: primary });
+  const marker = join(primary, 'fake-no-quota');
+  try {
+    for (const [kind, state] of [['timeout', 'timeout'], ['quota_exhausted', 'quota_exhausted'], ['unknown', 'error']]) {
+      assert.equal((await svc.noteFailure({ kind, message: 'oauth connection failed' })).state, state);
+    }
+    await writeFile(marker, '1');
+    const cold = await svc.get();
+    assert.equal(cold.fetchedAt, null);
+    assert.equal(cold.usage.available, false);
+    assert.equal(cold.usage.failed, true);
+    await unlink(marker);
+    svc.usageAttemptedAt = 0;
+    const ok = await svc.get();
+    assert.equal(ok.usage.available, true);
+    svc.usageAt -= 3600000;
+    const old = new Date(svc.usageAt).toISOString();
+    await writeFile(marker, '1');
+    const stale = await svc.get();
+    assert.deepEqual(stale.usage.limits, ok.usage.limits);
+    assert.equal(stale.fetchedAt, old);
+    assert.equal(stale.usage.stale, true);
+    assert.ok(stale.usage.attemptedAt > old);
+    assert.equal(svc.availability.state, 'authentication_required');
+    assert.doesNotMatch(JSON.stringify(stale), /sensitive-diagnostic/);
+    await unlink(marker);
+    svc.usageAttemptedAt = 0;
+    const fresh = await svc.get();
+    assert.ok(fresh.fetchedAt > old);
+    assert.equal(fresh.usage.stale, false);
+    assert.equal(fresh.usage.failed, false);
+  } finally { await dirs.cleanup(); }
+});
 
 test('Antigravity accounts are discovered from disk: primary stays `gemini`, others appear without config or restart', async () => {
   const { dirs, primary, profiles } = await boot();

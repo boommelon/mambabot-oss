@@ -325,7 +325,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
       ))
       : [entry('claude', null, 'Claude', claudeAccountLabel(null))];
     if (configured.includes('codex')) {
-      list.push(entry('codex', null, 'Codex · ChatGPT', [codex.account?.email || cfg.codexEmail, codex.account?.plan].filter(Boolean).join(' · ')));
+      list.push(entry('codex', null, 'Codex · ' + (cfg.codexProvider || 'ChatGPT'), [codex.account?.email || cfg.codexEmail, codex.account?.plan].filter(Boolean).join(' · ')));
     }
     if (configured.includes('gemini')) {
       const visGem = visibleGeminiAccounts();

@@ -2,8 +2,10 @@
 // Reuses ProjectStore (including credential-root guards & serialized persistence) and MachineStore.
 import { displayPath } from './machines.js';
 import { FileError } from './projects.js';
+import { REMOTE_JOB_TOOL } from './remote-work.js';
 
 export const PROJECT_TOOLS = [
+  REMOTE_JOB_TOOL,
   {
     name: 'list_projects',
     description: '列出 MambaBot 左侧栏中已注册的工作空间（项目），包含 id、名称、目录、置顶状态、对话数量与远程机器信息，同时返回当前对话所属工作空间 currentProjectId 与可用远程机器列表。',
@@ -47,6 +49,12 @@ export const PROJECT_TOOLS = [
 ];
 
 export const PROJECT_TOOL_NAMES = new Set(PROJECT_TOOLS.map((t) => t.name));
+
+export function projectToolsFor(ctx, runId) {
+  if (!ctx) return [];
+  const project = ctx.projects?.get(ctx.currentProjectIdOf?.(runId));
+  return project?.remote && ctx.work?.canSubmit(project) ? PROJECT_TOOLS : PROJECT_TOOLS.filter(t => t !== REMOTE_JOB_TOOL);
+}
 
 /** Shared creation pipeline for both HTTP `/api/projects` and MCP `create_project`. */
 export async function createProjectWithRemote({ projects, machines, name, dir, machineId, remoteDir, pinned = false }) {
@@ -97,6 +105,7 @@ function buildView(project, { machines, stats }) {
 
 export async function projectToolCall(ctx, name, args = {}, runId = null) {
   const { projects, machines, store, runs, defaultDir, currentProjectIdOf, onChange } = ctx;
+  if (name === REMOTE_JOB_TOOL.name) return ctx.work.invoke(currentProjectIdOf?.(runId), args);
   const collectStats = () => {
     const stats = new Map();
     for (const c of store?.list?.() || []) {

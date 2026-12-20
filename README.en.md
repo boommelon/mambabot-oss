@@ -21,13 +21,13 @@ Hand it work from a phone or a desktop browser: it runs commands, reads and writ
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/desktop-hero.png" alt="Desktop: in the project 行业研报 (industry report), Claude turns sales data into a bar chart, and the file panel on the right opens the report it just wrote" width="920">
+  <img src="docs/screenshots/release/desktop-hero.png" alt="Desktop itinerary and checklist" width="920">
 </p>
-<p align="center"><sub>Desktop: Claude charts the sales data and writes it into the report; the panel on the right opens the file it just wrote. Real v0.16.0 interface with sample data. The UI is in Simplified Chinese.</sub></p>
+<p align="center"><sub>Desktop and mobile: real v0.29.1-based UI with isolated demo data. The UI is in Simplified Chinese.</sub></p>
 
 ## Why MambaBot
 
-- **The official CLIs, unchanged**: every reply starts the original `claude -p` (or Codex, or the Antigravity / Gemini CLI). Subscription logins and API keys both work, and permission rules behave exactly as in your terminal. MambaBot never touches your credentials.
+- **Official CLIs**: Claude Code and Antigravity support account login or API keys. Codex defaults to ChatGPT; a local Codex runtime can explicitly select a Responses provider.
 - **Zero dependencies**: one Node.js process, no npm packages, no build step. A 2 vCPU / 4 GB server is plenty.
 - **Always on**: replies are held by a separate run host, so a dropped connection, a phone going to sleep or a server restart does not stop them. Come back and pick up where it is.
 - **Everything in view**: the commands it ran and their output, the files it changed and the browser it is using are all in the right-hand panels. Anything that needs permission becomes a card, and you press Allow.
@@ -62,28 +62,28 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/desktop-model.png" alt="Model menu: pick the AI service and account (Claude, Codex, Antigravity), then the model and effort"></td>
-    <td width="50%"><img src="docs/screenshots/desktop-dark.png" alt="Dark mode: Claude checks disk and memory; the terminal panel lists every command it ran with the output"></td>
+    <td width="50%"><img src="docs/screenshots/release/desktop-model.png" alt="Service, model and effort"></td>
+    <td width="50%"><img src="docs/screenshots/release/desktop-dark.png" alt="Chat in dark mode"></td>
   </tr>
   <tr>
     <td><sub><b>Model menu</b>: each chat picks its own AI service, account, model and effort.</sub></td>
-    <td><sub><b>Dark mode + terminal panel</b>: every command the AI ran, with its output; you can run your own too.</sub></td>
+    <td><sub>Dark mode: tables and lists follow the system theme.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/desktop-btw.png" alt="While a reply runs: an added message says which step it waits for, and a side question is answered at once in the right-hand panel"></td>
-    <td><img src="docs/screenshots/desktop-memory.png" alt="The shared memory hub in the workbench: preferences, project decisions and lessons as cards"></td>
+    <td><img src="docs/screenshots/release/desktop-palette.png" alt="Command palette"></td>
+    <td><img src="docs/screenshots/release/desktop-diff.png" alt="Inline file changes"></td>
   </tr>
   <tr>
-    <td><sub><b>Ask while it works</b>: an added instruction waits for the step it names; a side question is answered right away without interrupting the task.</sub></td>
-    <td><sub><b>Shared memory</b>: preferences, project decisions and lessons as cards, shared by Claude, Codex and Gemini.</sub></td>
+    <td><sub>Command palette: press Ctrl/Cmd+K to find an action or chat.</sub></td>
+    <td><sub>File changes: expand an edit to see its line-by-line diff.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/desktop-workspaces.png" alt="Scheduled tasks: global digest, industry research, weekly video sorting and a paused archive task"></td>
-    <td><img src="docs/screenshots/desktop-center.png" alt="Workbench: to-dos, shared memory, scheduled tasks, device monitor"></td>
+    <td><img src="docs/screenshots/release/desktop-tasks.png" alt="Scheduled tasks in a project"></td>
+    <td><img src="docs/screenshots/release/desktop-appearance.png" alt="Appearance and guidance settings"></td>
   </tr>
   <tr>
     <td><sub><b>Scheduled tasks</b>: choose a global or project workspace, service and model for each task.</sub></td>
-    <td><sub><b>Workbench</b>: to-dos, memory, scheduled tasks and device monitor on one page; Settings is at the bottom of the sidebar.</sub></td>
+    <td><sub>Appearance: choose density, shortcuts and when guidance fades.</sub></td>
   </tr>
 </table>
 
@@ -198,23 +198,23 @@ A real [BrowserOS](https://browseros.com) runs on the server and you watch the A
 On a phone MambaBot is a single column: the chat fills the screen, the sidebar and panels slide in from the edges, and the workbench is a page of cards. Buttons sit where a thumb reaches them and never cover the system copy menu. Add it to the home screen and it behaves like an app.
 
 <p align="center">
-  <img src="docs/screenshots/mobile-chat.png" alt="A chat on a phone: steps folded, the chart inline in the reply" width="24%">
-  <img src="docs/screenshots/mobile-approval.png" alt="Approval card: asked before exporting a PDF; allow, allow for this reply, or deny" width="24%">
-  <img src="docs/screenshots/mobile-sidebar.png" alt="Sidebar: projects and chats; running replies have a green dot" width="24%">
-  <img src="docs/screenshots/mobile-slash.png" alt="Typing / opens the slash commands" width="24%">
+  <img src="docs/screenshots/release/mobile-hero.png" alt="Chat and route table" width="24%">
+  <img src="docs/screenshots/release/mobile-search.png" alt="Find text in a conversation" width="24%">
+  <img src="docs/screenshots/release/mobile-sidebar.png" alt="Projects and chats" width="24%">
+  <img src="docs/screenshots/release/mobile-slash.png" alt="Slash commands" width="24%">
 </p>
 <p align="center">
-  <img src="docs/screenshots/mobile-center.png" alt="Workbench: to-do list and tool cards" width="24%">
-  <img src="docs/screenshots/mobile-settings.png" alt="Settings: each AI service with its 5-hour and weekly usage" width="24%">
-  <img src="docs/screenshots/mobile-dark.png" alt="A code block in dark mode" width="24%">
-  <img src="docs/screenshots/mobile-login.png" alt="Login page: paste the login secret" width="24%">
+  <img src="docs/screenshots/release/mobile-center.png" alt="Workbench" width="24%">
+  <img src="docs/screenshots/release/mobile-ledger.png" alt="Usage and attribution" width="24%">
+  <img src="docs/screenshots/release/mobile-dark.png" alt="Dark mode" width="24%">
+  <img src="docs/screenshots/release/mobile-login.png" alt="Login" width="24%">
 </p>
-<p align="center"><sub>Chat · approval card · sidebar · slash commands / workbench · settings · dark mode · login</sub></p>
+<p align="center"><sub>Chat · in-chat search · sidebar · slash commands / workbench · usage · dark mode · login</sub></p>
 
 <details>
 <summary><b>Workspace schedules on a phone</b></summary>
 
-<img src="docs/screenshots/mobile-workspaces.png" alt="Filter schedules by workspace or global scope" width="300">
+<img src="docs/screenshots/release/mobile-tasks.png" alt="Project schedule" width="300">
 
 Choose 全部任务 for all schedules or 仅全局 for tasks without a project. Open a task and select 编辑 → 任务归属 to change its project or create a workspace without leaving the editor.
 </details>
@@ -334,7 +334,7 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # the login secr
 
 ### 7. Open it on your phone
 
-<img src="docs/screenshots/mobile-login.png" alt="Login page" width="220" align="right">
+<img src="docs/screenshots/release/mobile-login.png" alt="Login page" width="220" align="right">
 
 1. Open `https://203-0-113-10.sslip.io` (yours) in the phone's browser and paste the login secret.
 2. Choose "Add to Home Screen" in the browser menu, and open it like an app from now on.
@@ -440,7 +440,34 @@ Then set `AW_CLAUDE_ACCOUNTS="Main|~/.claude,Second|~/.claude-2"` in `site.env` 
 
 <br>
 
-MambaBot speaks the official Codex app-server protocol. As the service user, run `CODEX_HOME=~/.config/mambabot-codex codex login` and sign in through ChatGPT's own authorization page; then set `AW_CODEX_BIN` and friends in `site.env` or `~/.config/assistant-web/codex.env` and restart. Check the Codex connection in Settings, then pick "Codex · ChatGPT" for a chat in the model menu. MambaBot reads no browser cookies and uses no API key; login and renewal are handled by Codex itself.
+MambaBot speaks the official Codex app-server protocol. As the service user, run `CODEX_HOME=~/.config/mambabot-codex codex login` and sign in through ChatGPT's own authorization page; then set `AW_CODEX_BIN` and friends in `site.env` or `~/.config/assistant-web/codex.env` and restart. Check the Codex connection in Settings, then pick "Codex · ChatGPT" for a chat in the model menu. MambaBot reads no browser cookies; login and renewal are handled by Codex itself.
+
+**Use a Responses API provider instead** (local Codex only). In a separate `$AW_CODEX_HOME/config.toml`, set the base URL up to, but not including, `/responses`. Include `/v1` only if the provider expects `/v1/responses`.
+
+```toml
+model_provider = "gateway"
+model = "example-model"
+
+[model_providers.gateway]
+name = "Gateway"
+base_url = "https://provider.example/v1"
+wire_api = "responses"
+env_key = "MAMBABOT_PROVIDER_KEY"
+```
+
+In `~/.config/assistant-web/codex.env` (service user only, mode `0600`), use the same ID and model. Remove `AW_CODEX_EMAIL`. Replace the placeholders privately.
+
+```sh
+AW_CODEX_BIN=/path/to/codex
+AW_CODEX_HOME="$HOME/.config/mambabot-gateway"
+AW_CODEX_PROVIDER=gateway
+AW_CODEX_PROVIDER_MODEL=example-model
+AW_CODEX_PROVIDER_KEY='<provider-key>'
+```
+
+Restart the service. Settings → AI services → Check Codex sends a short billable prompt. Verify the provider and model on the result and check the provider log for `POST /v1/responses` and the model ID. Requests, including context, go to that provider. The service passes the key to local Codex as `MAMBABOT_PROVIDER_KEY`; never put it in a URL, repository or screenshot. ChatGPT limits and resets are not available.
+
+[Codex configuration reference](https://developers.openai.com/codex/config-reference/) · [Remote sessions and jobs](docs/remote-work.md)
 
 Codex chats keep persistent Codex threads: replies resume the thread, branching from an earlier message uses Codex's own fork, and `/compact`, `/btw` and `/status` use Codex's own features.
 

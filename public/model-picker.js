@@ -248,7 +248,7 @@ export function renderModelPop() {
     b.disabled = !r.available && r.id !== sel.runtime;
     const text = el('span', 'model-opt-text');
     text.append(el('span', 'model-opt-name', r.name));
-    const desc = !r.available ? r.message : r.detail;
+    const desc = !r.available ? [r.provider === 'gemini' && r.detail, r.message].filter(Boolean).join(' · ') : r.detail;
     // How much of the plan is left, where the owner picks a service (read lazily, see usage.js).
     const glance = r.available ? getCachedUsageGlance(r.id) : null;
     if (desc || glance) {

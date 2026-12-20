@@ -21,13 +21,13 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/desktop-hero.png" alt="电脑端：Claude 在“行业研报”项目里把销量数据画成柱状图，右侧文件面板直接打开它写好的研报" width="920">
+  <img src="docs/screenshots/release/desktop-hero.png" alt="桌面的路线表和清单" width="920">
 </p>
-<p align="center"><sub>电脑端：Claude 把销量数据画成图、写进研报，右侧直接打开它刚写好的文件。截图是 v0.16.0 的真实界面，数据是示例。</sub></p>
+<p align="center"><sub>桌面与手机截图均来自基于 v0.29.1 的实际界面，使用隔离演示数据。</sub></p>
 
 ## 为什么是 MambaBot
 
-- **用的就是官方 CLI**：每条回复启动一次原版 `claude -p`（也可以选 Codex、Antigravity / Gemini CLI），订阅登录和 API Key 都能用，权限规则和终端里完全一致。MambaBot 不经手你的登录凭据。
+- **官方 CLI**：Claude Code 与 Antigravity 可用账号登录或 API Key。Codex 默认使用 ChatGPT 订阅，服务器本地的 Codex 也可显式指定兼容 Responses API 的服务商。
 - **零依赖**：一个 Node.js 进程，没有 npm 依赖，没有构建步骤。2 核 4G 的小服务器就能跑。
 - **一直在线**：回复由独立的执行宿主托管，网页断线、手机锁屏、服务重启都不会打断；回来时接着看。
 - **每一步都看得见**：跑过的命令和输出、改过的文件、正在用的浏览器都在右侧面板里；需要授权的操作变成一张卡片，由你点“允许”。
@@ -62,28 +62,28 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/desktop-model.png" alt="模型菜单：先选 AI 服务和账号（Claude、Codex、Antigravity），再选模型和推理强度"></td>
-    <td width="50%"><img src="docs/screenshots/desktop-dark.png" alt="深色模式：Claude 查看磁盘和内存，终端面板里能看到它跑过的每条命令和输出"></td>
+    <td width="50%"><img src="docs/screenshots/release/desktop-model.png" alt="服务、模型与推理强度"></td>
+    <td width="50%"><img src="docs/screenshots/release/desktop-dark.png" alt="深色对话"></td>
   </tr>
   <tr>
     <td><sub><b>模型菜单</b>：每个对话单独选 AI 服务、账号、模型和推理强度。</sub></td>
-    <td><sub><b>深色模式 + 终端面板</b>：Claude 跑过的每条命令和输出都列在右边，也能自己敲命令。</sub></td>
+    <td><sub>深色模式：表格和清单跟随系统主题。</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/desktop-btw.png" alt="回复进行中：补充的消息写明在等哪一步，旁路提问在右侧面板马上得到回答"></td>
-    <td><img src="docs/screenshots/desktop-memory.png" alt="工作台里的共享协作记忆：偏好、项目决策、经验教训分类管理"></td>
+    <td><img src="docs/screenshots/release/desktop-palette.png" alt="命令面板"></td>
+    <td><img src="docs/screenshots/release/desktop-diff.png" alt="展开文件改动"></td>
   </tr>
   <tr>
-    <td><sub><b>边干边问</b>：主任务在跑，补充的话排队并写明等哪一步；旁路提问在右侧马上回答，不打断主任务。</sub></td>
-    <td><sub><b>共享记忆</b>：偏好、项目决策、经验教训存成卡片，Claude、Codex、Gemini 共用。</sub></td>
+    <td><sub>命令面板：用 Ctrl/Cmd+K 找操作或对话。</sub></td>
+    <td><sub>文件改动：展开编辑步骤，逐行核对差异。</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/desktop-workspaces.png" alt="定时任务：全局日报、行业研报、每周整理拍摄素材和已暂停的归档任务"></td>
-    <td><img src="docs/screenshots/desktop-center.png" alt="工作台：待办清单、共享记忆、定时任务、设备监控"></td>
+    <td><img src="docs/screenshots/release/desktop-tasks.png" alt="项目定时任务"></td>
+    <td><img src="docs/screenshots/release/desktop-appearance.png" alt="外观与引导设置"></td>
   </tr>
   <tr>
     <td><sub><b>定时任务</b>：每个任务可选全局或项目工作空间，独立指定服务和模型。</sub></td>
-    <td><sub><b>工作台</b>：待办、记忆、定时任务和设备监控都在这一页；设置在侧栏左下角。</sub></td>
+    <td><sub>外观与布局：按设备调整按钮、密度和引导退隐。</sub></td>
   </tr>
 </table>
 
@@ -198,23 +198,23 @@
 手机上是单栏：对话占满屏幕，侧边栏和各个面板从边上滑出来，工作台是一页卡片。按钮都按拇指能点到的位置放，系统的复制菜单不会被挡住。在浏览器里“添加到主屏幕”后就像一个 App。
 
 <p align="center">
-  <img src="docs/screenshots/mobile-chat.png" alt="手机上的对话：步骤折叠，图表直接显示在回复里" width="24%">
-  <img src="docs/screenshots/mobile-approval.png" alt="授权卡片：导出 PDF 前先问你，允许、本次回复内都允许或拒绝" width="24%">
-  <img src="docs/screenshots/mobile-sidebar.png" alt="侧边栏：项目和对话，正在进行的回复有绿点" width="24%">
-  <img src="docs/screenshots/mobile-slash.png" alt="输入 / 弹出斜杠指令" width="24%">
+  <img src="docs/screenshots/release/mobile-hero.png" alt="路线表和清单" width="24%">
+  <img src="docs/screenshots/release/mobile-search.png" alt="对话内查找" width="24%">
+  <img src="docs/screenshots/release/mobile-sidebar.png" alt="项目和对话" width="24%">
+  <img src="docs/screenshots/release/mobile-slash.png" alt="斜杠指令" width="24%">
 </p>
 <p align="center">
-  <img src="docs/screenshots/mobile-center.png" alt="工作台：待办清单和工具卡片" width="24%">
-  <img src="docs/screenshots/mobile-settings.png" alt="设置：各家 AI 服务的 5 小时、每周额度" width="24%">
-  <img src="docs/screenshots/mobile-dark.png" alt="深色模式下的代码块" width="24%">
-  <img src="docs/screenshots/mobile-login.png" alt="登录页：粘贴登录密钥" width="24%">
+  <img src="docs/screenshots/release/mobile-center.png" alt="工作台" width="24%">
+  <img src="docs/screenshots/release/mobile-ledger.png" alt="额度与归因账本" width="24%">
+  <img src="docs/screenshots/release/mobile-dark.png" alt="深色模式" width="24%">
+  <img src="docs/screenshots/release/mobile-login.png" alt="登录页" width="24%">
 </p>
-<p align="center"><sub>对话 · 授权卡片 · 侧边栏 · 斜杠指令 ／ 工作台 · 设置 · 深色模式 · 登录</sub></p>
+<p align="center"><sub>对话 · 对话搜索 · 侧边栏 · 斜杠指令 ／ 工作台 · 额度 · 深色模式 · 登录</sub></p>
 
 <details>
 <summary><b>手机上按工作空间管理定时任务</b></summary>
 
-<img src="docs/screenshots/mobile-workspaces.png" alt="在定时任务中按全局或单个工作空间筛选" width="300">
+<img src="docs/screenshots/release/mobile-tasks.png" alt="按项目查看任务" width="300">
 
 选择「全部任务」查看所有安排，选「仅全局」查看没有绑定项目的任务。打开任务详情，点「编辑 → 任务归属」可更换项目，也能直接新建工作空间。
 </details>
@@ -334,7 +334,7 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 
 ### 7. 手机上打开
 
-<img src="docs/screenshots/mobile-login.png" alt="登录页" width="220" align="right">
+<img src="docs/screenshots/release/mobile-login.png" alt="登录页" width="220" align="right">
 
 1. 手机浏览器打开 `https://203-0-113-10.sslip.io`（换成你的），粘贴登录密钥。
 2. 浏览器菜单里选“添加到主屏幕”，以后像 App 一样打开。
@@ -440,7 +440,34 @@ ln -s ~/.claude/skills ~/.claude-2/skills
 
 <br>
 
-支持官方 Codex app-server 协议。先以服务用户运行 `CODEX_HOME=~/.config/mambabot-codex codex login`，通过官方 ChatGPT 授权页登录自己的账号；然后在 `site.env` 或 `~/.config/assistant-web/codex.env` 里填 `AW_CODEX_BIN` 等配置，重启服务。在设置里检查 Codex 连接，通过后在模型菜单里给对话选“Codex · ChatGPT”。MambaBot 不读取浏览器 Cookie，不使用 API Key，登录和续期由官方 Codex 管理。
+支持官方 Codex app-server 协议。先以服务用户运行 `CODEX_HOME=~/.config/mambabot-codex codex login`，通过官方 ChatGPT 授权页登录自己的账号；然后在 `site.env` 或 `~/.config/assistant-web/codex.env` 里填 `AW_CODEX_BIN` 等配置，重启服务。在设置里检查 Codex 连接，通过后在模型菜单里给对话选“Codex · ChatGPT”。MambaBot 不读取浏览器 Cookie，登录和续期由官方 Codex 管理。
+
+**改用兼容 Responses API 的服务商**（仅服务器本机 Codex）。使用独立的 `$AW_CODEX_HOME/config.toml`，地址写到 `/responses` 之前。仅当目标接口是 `/v1/responses` 时才保留 `/v1`。
+
+```toml
+model_provider = "gateway"
+model = "example-model"
+
+[model_providers.gateway]
+name = "Gateway"
+base_url = "https://provider.example/v1"
+wire_api = "responses"
+env_key = "MAMBABOT_PROVIDER_KEY"
+```
+
+在服务用户的 `~/.config/assistant-web/codex.env`（权限 `0600`）中使用相同的服务商 ID 和模型名。移除 `AW_CODEX_EMAIL`，在本机替换占位符。
+
+```sh
+AW_CODEX_BIN=/path/to/codex
+AW_CODEX_HOME="$HOME/.config/mambabot-gateway"
+AW_CODEX_PROVIDER=gateway
+AW_CODEX_PROVIDER_MODEL=example-model
+AW_CODEX_PROVIDER_KEY='<provider-key>'
+```
+
+重启后，在设置 → AI 服务与记忆里检查 Codex。检查会发送一次可能计费的短请求。核对返回的服务商、模型和服务商访问日志中的 `POST /v1/responses`、模型 ID。对话上下文会发送到该服务商。服务只向本地 Codex 注入 `MAMBABOT_PROVIDER_KEY`。不要把密钥写入 URL、仓库或截图。此模式不提供 ChatGPT 额度和重置。
+
+[Codex 官方配置参考](https://developers.openai.com/codex/config-reference/) · [远程会话导入与长作业](docs/remote-work.md)
 
 Codex 对话使用持久的 Codex 线程：续接同一线程，从较早的消息分支时用 Codex 自己的 fork；`/compact`、`/btw`、`/status` 都走 Codex 自己的能力。
 

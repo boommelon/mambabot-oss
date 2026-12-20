@@ -12,7 +12,8 @@ export function createGeminiAccountRoutes({ cfg, rt }) {
       accounts: rt.visibleGeminiAccounts().map((a) => {
         const svc = rt.geminiService(a.id);
         // The primary profile's id is null: '' selects it in /api/prefs.
-        return { id: a.id ?? '', name: rt.geminiLabel(a), primary: Boolean(a.primary), active: a === active, email: svc?.email || null, plan: svc?.plan || null };
+        return { id: a.id ?? '', name: rt.geminiLabel(a), primary: Boolean(a.primary), active: a === active,
+          email: svc?.email || null, plan: svc?.plan || null, availability: svc?.availability, canRenew: Boolean(svc?.detectedEmail) };
       }),
       login: rt.geminiLogin.view(),
     });
@@ -24,6 +25,12 @@ export function createGeminiAccountRoutes({ cfg, rt }) {
     const flow = rt.geminiLogin;
     try {
       if (body?.action === 'start') return sendJson(res, 200, { login: await flow.start() });
+      if (body?.action === 'renew') {
+        const target = typeof body.account === 'string' && rt.geminiAccountById(body.account);
+        const service = target && rt.geminiService(target.id);
+        if (!service?.detectedEmail) throw new Error('找不到原账号身份，无法重新授权');
+        return sendJson(res, 200, { login: await flow.start({ service, dir: target.dir, email: service.detectedEmail }) });
+      }
       if (body?.action === 'code') return sendJson(res, 200, { login: flow.submitCode(body.code) });
       if (body?.action === 'cancel') return sendJson(res, 200, { login: await flow.cancel() });
     } catch (err) {

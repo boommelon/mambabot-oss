@@ -109,7 +109,7 @@
 }
 .set-provider-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .set-radio-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 0 6px; }
-.set-radio-acts { display: inline-flex; align-items: center; gap: 4px; }
+.set-radio-acts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 
 /* Refined flat toggle list & centered switches (single source of truth!) */
 .ui-toggle-list {
